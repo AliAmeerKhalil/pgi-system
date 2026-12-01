@@ -83,3 +83,17 @@ tr.r-late td:first-child { box-shadow: inset 4px 0 #c62828; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin: -4px 0 10px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 .unitbtn { background: #24476f; color: #fff; border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 13px; }
+
+/* v0.4.0: holds and discharge */
+.holds { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.hold { border: 2px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #fff; }
+.hold[data-hold] { cursor: pointer; }
+.hold[data-hold]:hover { border-color: #9cbde3; }
+.hold.sel { border-color: var(--brand); background: #eef4fc; }
+.hold.full { background: #fafafa; }
+.hold .hn { font-weight: 700; font-size: 16px; margin-bottom: 6px; }
+.hold .bar { height: 8px; background: #e8edf4; border-radius: 4px; overflow: hidden; margin-bottom: 6px; }
+.hold .bar i { display: block; height: 100%; background: var(--ok); }
+.hold .hv { font-size: 13px; color: var(--muted); }
+.hold .hv.bad { color: var(--bad); } .hold .hv.warn { color: var(--warn); font-weight: 600; }
+tr.sel td { outline: 2px solid var(--brand); outline-offset: -2px; }

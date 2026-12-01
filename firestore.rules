@@ -40,7 +40,8 @@ service cloud.firestore {
       allow read: if isActive();
       allow create: if isShipping();
       allow update: if isShipping()
-        || (hasRole(['weighbridge']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['loadedKg', 'tripCount']));
+        || (hasRole(['weighbridge']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['loadedKg', 'tripCount']))
+        || (hasRole(['stevedore']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['holds']));
       allow delete: if false;
     }
 
@@ -53,7 +54,7 @@ service cloud.firestore {
     // Trips: one document per truck trip.
     match /trips/{id} {
       allow read: if isActive();
-      allow create: if hasRole(['admin', 'weighbridge'])
+      allow create: if hasRole(['admin', 'weighbridge', 'shipping', 'stevedore'])
         && request.resource.data.status == 'truck_in' && request.resource.data.inBy == request.auth.uid;
       allow update: if hasRole(['admin', 'weighbridge', 'shipping', 'stevedore']);
       allow delete: if hasRole(['admin']) || (hasRole(['weighbridge']) && resource.data.status == 'truck_in');

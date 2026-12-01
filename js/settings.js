@@ -44,7 +44,7 @@ export async function getCurrentVessel() {
   if (!v.exists()) return null;
   const d = v.data();
   // Vessels made before v0.3.0 had one shared limit.
-  return { id: v.id, loadedKg: 0, tripCount: 0, ...d,
+  return { id: v.id, loadedKg: 0, tripCount: 0, holds: {}, ...d,
            maxSkipKg: d.maxSkipKg ?? d.maxLoadKg ?? 0, maxContainerKg: d.maxContainerKg ?? d.maxLoadKg ?? 0 };
 }
 
@@ -112,4 +112,24 @@ export async function deleteSkip(no) {
 export function skipIsOverdue(skip, days) {
   if (!skip.lastWeighedAt || !days) return false;
   return Date.now() - skip.lastWeighedAt.toDate().getTime() > days * 86400000;
+}
+
+// ---- Stowage plan: holds with a target each. Loaded per hold is added at discharge. ----
+export async function saveHolds(vessel, rows) {
+  const holds = {};
+  for (const r of rows) {
+    const no = String(r.no).trim().toUpperCase();
+    if (!/^[A-Z0-9-]{1,6}$/.test(no)) throw new Error("Hold number: letters, numbers or - only");
+    if (holds[no]) throw new Error(`Hold ${no} is listed twice`);
+    const t = Number(r.targetMt);
+    if (!isFinite(t) || t < 0) throw new Error(`Hold ${no}: target must be a positive number`);
+    holds[no] = { targetKg: Math.round(t * 1000), loadedKg: vessel.holds?.[no]?.loadedKg || 0 };
+  }
+  for (const [no, h] of Object.entries(vessel.holds || {}))
+    if (!holds[no] && h.loadedKg > 0) throw new Error(`Hold ${no} already has cargo and can't be removed`);
+  const before = Object.entries(vessel.holds || {}).map(([n, h]) => `${n}:${h.targetKg / 1000}`).join(" ");
+  const after = Object.entries(holds).map(([n, h]) => `${n}:${h.targetKg / 1000}`).join(" ");
+  if (before === after) return;
+  await updateDoc(doc(db, "vessels", vessel.id), { holds });
+  await logAction("stowage plan change", `${vessel.name} | ${before || "(none)"} → ${after}`);
 }

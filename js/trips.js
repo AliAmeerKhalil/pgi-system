@@ -56,7 +56,7 @@ export async function truckIn({ truckNo, emptyKg, tareDay }, vessel) {
       if (open.exists()) throw new Error(`Truck ${truckNo} is already in the system (${STATUS[open.data().status]}).`);
     }
     tx.set(tripRef, {
-      vesselId: vessel.id, truckNo, emptyKg, carrierType: "", skipNo: "", carrierKg: 0,
+      vesselId: vessel.id, truckNo, emptyKg, tareDay, carrierType: "", skipNo: "", carrierKg: 0,
       status: "truck_in", inAt: serverTimestamp(), inBy: auth.currentUser.uid, inByName: me.name
     });
     tx.set(truckRef, { emptyKg, tareDay, openTripId: tripRef.id, updatedAt: serverTimestamp() }, { merge: true });
@@ -111,13 +111,13 @@ export async function deleteTrip(trip, reason, database = db) {
   await logAction("delete trip", `${trip.truckNo} (${STATUS[trip.status]}${trip.netKg ? ", net " + trip.netKg + " kg" : ""}) | reason: ${reason}`);
 }
 
-export async function editEmpty(trip, emptyKg) {
+export async function editEmpty(trip, emptyKg, tareDay) {
   if (!(emptyKg > 0 && emptyKg < 60000)) throw new Error("Empty weight must be between 1 and 60,000 KG");
   await runTransaction(db, async (tx) => {
     const t = await tx.get(doc(db, "trips", trip.id));
     if (!t.exists() || t.data().status !== "truck_in") throw new Error("Only trucks waiting for PGI can be edited.");
-    tx.update(doc(db, "trips", trip.id), { emptyKg });
-    tx.update(doc(db, "trucks", trip.truckNo), { emptyKg });
+    tx.update(doc(db, "trips", trip.id), { emptyKg, tareDay });
+    tx.update(doc(db, "trucks", trip.truckNo), { emptyKg, tareDay });
   });
   await logAction("edit empty weight", `${trip.truckNo}: ${trip.emptyKg} → ${emptyKg} kg`);
 }
@@ -178,4 +178,32 @@ export async function setHold(trip, hold, reason = "") {
     }
   });
   await logAction(hold ? "hold" : "release", `${trip.truckNo}${hold ? " | reason: " + reason : ""}`);
+}
+
+// ---- Discharge into a hold: closes the trip and opens the truck's next trip ----
+export async function discharge(trip, holdNo) {
+  const me = window.__profile;
+  const tripRef = doc(db, "trips", trip.id);
+  const vesselRef = doc(db, "vessels", trip.vesselId);
+  const truckRef = doc(db, "trucks", trip.truckNo);
+  const nextRef = doc(collection(db, "trips"));
+  await runTransaction(db, async (tx) => {
+    const t = await tx.get(tripRef), v = await tx.get(vesselRef), truck = await tx.get(truckRef);
+    if (!t.exists() || t.data().status !== "loaded") throw new Error("This truck is no longer loaded. Refresh.");
+    if (t.data().held) throw new Error("This truck is on hold.");
+    const holds = v.data().holds || {};
+    if (!holds[holdNo]) throw new Error(`Hold ${holdNo} is not in the stowage plan.`);
+    const net = t.data().netKg;
+    tx.update(tripRef, { status: "discharged", holdNo, dischargedAt: serverTimestamp(),
+                         dischargedBy: auth.currentUser.uid, dischargedByName: me.name });
+    tx.update(vesselRef, { [`holds.${holdNo}.loadedKg`]: (holds[holdNo].loadedKg || 0) + net });
+    const td = truck.exists() ? truck.data() : {};
+    tx.set(nextRef, {
+      vesselId: trip.vesselId, truckNo: trip.truckNo, emptyKg: td.emptyKg ?? t.data().emptyKg,
+      tareDay: td.tareDay || "", carrierType: "", skipNo: "", carrierKg: 0, status: "truck_in",
+      inAt: serverTimestamp(), inBy: auth.currentUser.uid, inByName: me.name, auto: true
+    });
+    tx.set(truckRef, { openTripId: nextRef.id }, { merge: true });
+  });
+  await logAction("discharge", `${trip.truckNo} | net ${trip.netKg} kg | hold ${holdNo}`);
 }
