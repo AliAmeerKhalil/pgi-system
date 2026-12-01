@@ -156,3 +156,24 @@ export function watchOpenTrips(vesselId, cb) {
 export function watchVessel(vesselId, cb) {
   return onSnapshot(doc(db, "vessels", vesselId), (s) => s.exists() && cb({ id: s.id, ...s.data() }));
 }
+
+// ---- Hold / Release (loaded trucks only): a held truck can't be discharged ----
+export async function setHold(trip, hold, reason = "") {
+  const me = window.__profile;
+  const ref = doc(db, "trips", trip.id);
+  await runTransaction(db, async (tx) => {
+    const t = await tx.get(ref);
+    if (!t.exists() || t.data().status !== "loaded") throw new Error("Only loaded trucks can be held or released.");
+    const d = t.data();
+    if (hold) {
+      if (d.held) throw new Error("Already on hold.");
+      tx.update(ref, { held: true, holdReason: reason, heldBy: me.name, heldAt: serverTimestamp() });
+    } else {
+      if (!d.held) throw new Error("This truck is not on hold.");
+      const mins = d.heldAt ? Math.round((Date.now() - d.heldAt.toMillis()) / 60000) : 0;
+      tx.update(ref, { held: false, releasedBy: me.name, releasedAt: serverTimestamp(),
+                       heldMinutes: (d.heldMinutes || 0) + mins });
+    }
+  });
+  await logAction(hold ? "hold" : "release", `${trip.truckNo}${hold ? " | reason: " + reason : ""}`);
+}
