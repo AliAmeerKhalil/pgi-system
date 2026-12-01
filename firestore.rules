@@ -1,0 +1,37 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function profilePath() { return /databases/$(database)/documents/users/$(request.auth.uid); }
+    function me() { return get(profilePath()).data; }
+    function isActive() { return signedIn() && exists(profilePath()) && me().active == true; }
+    function isAdmin() { return isActive() && me().role == 'admin'; }
+    function isBootstrap() { return signedIn() && request.auth.uid == 'TrCcHOcMNBQJxuOLnoflBkWQgXG3'; }
+
+    // User profiles
+    match /users/{uid} {
+      allow read: if isActive() || (signedIn() && request.auth.uid == uid);
+      allow create: if isAdmin() || (isBootstrap() && uid == request.auth.uid);
+      allow update: if isAdmin()
+        || (isActive() && request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeen']));
+      allow delete: if false;
+    }
+
+    // Username -> current login email. Readable one at a time so the login page works.
+    match /usernames/{name} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin() || isBootstrap();
+      allow delete: if false;
+    }
+
+    // Activity log: anyone signed in adds their own entries; only admin reads; nobody edits or deletes.
+    match /activityLog/{id} {
+      allow create: if isActive() && request.resource.data.uid == request.auth.uid;
+      allow read: if isAdmin();
+      allow update, delete: if false;
+    }
+  }
+}

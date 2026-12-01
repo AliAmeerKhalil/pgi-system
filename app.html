@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PGI System</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header>
+  <span class="title">PGI System</span>
+  <nav id="nav"></nav>
+  <span class="who" id="who"></span>
+  <button class="btn small light" id="logoutBtn">Sign out</button>
+</header>
+
+<main>
+  <!-- Home: placeholder until the next build steps -->
+  <section class="section" id="sec-home">
+    <div class="card">
+      <h2>Welcome</h2>
+      <p class="muted">Signed in as <b id="homeName"></b> — level <b id="homeRole"></b>.</p>
+      <p class="muted">Truck tracking and the weighbridge screens arrive in the next steps.</p>
+    </div>
+  </section>
+
+  <!-- Admin: users -->
+  <section class="section" id="sec-users">
+    <div class="card">
+      <h2>Add user</h2>
+      <form class="grid" id="addForm">
+        <div><label>Username</label><input id="nUser" placeholder="e.g. ahmed"></div>
+        <div><label>Display name</label><input id="nName" placeholder="e.g. Ahmed Ali"></div>
+        <div><label>Level</label>
+          <select id="nRole">
+            <option value="weighbridge">Weighbridge</option>
+            <option value="shipping">Shipping</option>
+            <option value="stevedore">Stevedore</option>
+            <option value="visitor">Visitor</option>
+            <option value="admin">Admin</option>
+          </select></div>
+        <div><label>Password</label><input id="nPass" type="text" placeholder="min 6 characters"></div>
+        <div><button class="btn" id="addBtn">Add user</button></div>
+      </form>
+      <div class="error" id="addMsg"></div>
+    </div>
+
+    <div class="card mt">
+      <h2>Users <button class="btn small light" id="refreshBtn">Refresh</button></h2>
+      <table>
+        <thead><tr><th>Status</th><th>Username</th><th>Name</th><th>Level</th><th>Account</th><th>Actions</th></tr></thead>
+        <tbody id="userRows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Everyone: own password -->
+  <section class="section" id="sec-account">
+    <div class="card" style="max-width:420px">
+      <h2>Change my password</h2>
+      <form id="pwForm">
+        <label>Current password</label><input id="pwOld" type="password" autocomplete="current-password">
+        <label>New password</label><input id="pwNew" type="password" autocomplete="new-password">
+        <button class="btn full">Change password</button>
+      </form>
+      <div class="error" id="pwMsg"></div>
+    </div>
+  </section>
+</main>
+
+<script type="module">
+  import { auth } from "./js/firebase.js";
+  import { requireLogin, logout, logAction } from "./js/session.js";
+  import { createUser, listUsers, setActive, changeRole, issueNewPassword, isOnline } from "./js/users.js";
+  import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
+    from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+
+  const $ = (id) => document.getElementById(id);
+  const ROLE_LABEL = { admin: "Admin", weighbridge: "Weighbridge", shipping: "Shipping", stevedore: "Stevedore", visitor: "Visitor" };
+
+  const me = await requireLogin();
+  $("who").textContent = `${me.name} · ${ROLE_LABEL[me.role]}`;
+  $("homeName").textContent = me.name;
+  $("homeRole").textContent = ROLE_LABEL[me.role];
+  $("logoutBtn").onclick = () => logout();
+
+  // Menu depends on level.
+  const tabs = [["home", "Home"]];
+  if (me.role === "admin") tabs.push(["users", "Users"]);
+  tabs.push(["account", "My account"]);
+  $("nav").innerHTML = tabs.map(([k, t]) => `<button data-k="${k}">${t}</button>`).join("");
+  const show = (k) => {
+    document.querySelectorAll(".section").forEach(s => s.classList.toggle("active", s.id === "sec-" + k));
+    document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("active", b.dataset.k === k));
+    if (k === "users") renderUsers();
+  };
+  $("nav").onclick = (e) => e.target.dataset.k && show(e.target.dataset.k);
+  show("home");
+
+  // ---- Users (admin) ----
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  let users = [];
+
+  async function renderUsers() {
+    users = await listUsers();
+    $("userRows").innerHTML = users.map((u, i) => `
+      <tr>
+        <td><span class="dot ${isOnline(u) ? "on" : ""}"></span>${isOnline(u) ? "Online" : "Offline"}</td>
+        <td>${esc(u.username)}</td>
+        <td>${esc(u.name)}</td>
+        <td>${u.uid === me.uid ? ROLE_LABEL[u.role] :
+          `<select data-role="${i}">${Object.entries(ROLE_LABEL).map(([v, t]) =>
+            `<option value="${v}" ${v === u.role ? "selected" : ""}>${t}</option>`).join("")}</select>`}</td>
+        <td><span class="tag ${u.active ? "" : "off"}">${u.active ? "Active" : "Disabled"}</span></td>
+        <td class="actions">${u.uid === me.uid ? '<span class="muted">You</span>' : `
+          <button class="btn small light" data-pw="${i}">New password</button>
+          <button class="btn small ${u.active ? "bad" : ""}" data-act="${i}">${u.active ? "Disable" : "Enable"}</button>`}
+        </td>
+      </tr>`).join("");
+  }
+
+  $("refreshBtn").onclick = renderUsers;
+
+  $("userRows").addEventListener("change", async (e) => {
+    const i = e.target.dataset.role;
+    if (i === undefined) return;
+    const u = users[i];
+    if (!confirm(`Change ${u.username} to ${ROLE_LABEL[e.target.value]}?`)) { e.target.value = u.role; return; }
+    await changeRole(u, e.target.value); renderUsers();
+  });
+
+  $("userRows").addEventListener("click", async (e) => {
+    const t = e.target;
+    try {
+      if (t.dataset.act !== undefined) {
+        const u = users[t.dataset.act];
+        if (!confirm(`${u.active ? "Disable" : "Enable"} ${u.username}?`)) return;
+        await setActive(u, !u.active); renderUsers();
+      }
+      if (t.dataset.pw !== undefined) {
+        const u = users[t.dataset.pw];
+        const pw = prompt(`New password for ${u.username} (min 6 characters):`);
+        if (!pw) return;
+        await issueNewPassword(u, pw);
+        alert(`Done. ${u.username} can sign in with the new password.`);
+        renderUsers();
+      }
+    } catch (ex) { alert(ex.message); }
+  });
+
+  $("addForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("addMsg"); msg.className = "error"; msg.textContent = "";
+    $("addBtn").disabled = true;
+    try {
+      await createUser({ username: $("nUser").value, name: $("nName").value, role: $("nRole").value, password: $("nPass").value });
+      msg.className = "error ok"; msg.textContent = "User added.";
+      e.target.reset(); renderUsers();
+    } catch (ex) {
+      msg.textContent = ex.code === "auth/email-already-in-use" ? "Username already exists" : ex.message;
+    }
+    $("addBtn").disabled = false;
+  });
+
+  // ---- Own password ----
+  $("pwForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("pwMsg"); msg.className = "error"; msg.textContent = "";
+    try {
+      if ($("pwNew").value.length < 6) throw new Error("New password must be at least 6 characters");
+      const cred = EmailAuthProvider.credential(auth.currentUser.email, $("pwOld").value);
+      await reauthenticateWithCredential(auth.currentUser, cred);
+      await updatePassword(auth.currentUser, $("pwNew").value);
+      await logAction("change own password");
+      msg.className = "error ok"; msg.textContent = "Password changed.";
+      e.target.reset();
+    } catch (ex) {
+      msg.textContent = (ex.code || "").includes("invalid-credential") ? "Current password is wrong" : ex.message;
+    }
+  });
+</script>
+</body>
+</html>

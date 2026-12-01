@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PGI System — Sign in</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="center">
+  <form class="card login" id="loginForm">
+    <h1>PGI System</h1>
+    <p>Sign in to continue</p>
+    <label for="username">Username</label>
+    <input id="username" autocomplete="username" autofocus>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password">
+    <button class="btn full" id="loginBtn">Sign in</button>
+    <div class="error" id="err"></div>
+  </form>
+</div>
+<script type="module">
+  import { login } from "./js/session.js";
+  const form = document.getElementById("loginForm");
+  const err = document.getElementById("err");
+  const btn = document.getElementById("loginBtn");
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    err.textContent = ""; btn.disabled = true; btn.textContent = "Signing in…";
+    try {
+      await login(username.value, password.value);
+      location.href = "app.html";
+    } catch (ex) {
+      const code = ex.code || "";
+      err.textContent = code.includes("invalid-credential") || code.includes("wrong-password") || code.includes("user-not-found")
+        ? "Wrong username or password"
+        : code.includes("too-many-requests") ? "Too many attempts. Try again in a few minutes."
+        : ex.message;
+      btn.disabled = false; btn.textContent = "Sign in";
+    }
+  });
+</script>
+</body>
+</html>
