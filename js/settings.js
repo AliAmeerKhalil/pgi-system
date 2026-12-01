@@ -11,7 +11,8 @@ export const DEFAULT_SETTINGS = {
   skipDefaultKg: 0,
   skipCheckDays: 7,         // skip turns red when not re-weighed for this many days
   containerDefaultKg: 2500,
-  idleMinutes: 30
+  idleMinutes: 30,
+  location: "SULB WHARF"
 };
 
 export async function getSettings() {

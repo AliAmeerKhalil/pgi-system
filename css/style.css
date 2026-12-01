@@ -97,3 +97,12 @@ tr.r-late td:first-child { box-shadow: inset 4px 0 #c62828; }
 .hold .hv { font-size: 13px; color: var(--muted); }
 .hold .hv.bad { color: var(--bad); } .hold .hv.warn { color: var(--warn); font-weight: 600; }
 tr.sel td { outline: 2px solid var(--brand); outline-offset: -2px; }
+
+/* v0.5.0: reports */
+.subtabs { display: flex; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.subtabs button { background: none; border: 0; padding: 8px 14px; cursor: pointer; color: var(--muted); border-bottom: 3px solid transparent; }
+.subtabs button.active { color: var(--brand); border-bottom-color: var(--brand); font-weight: 600; }
+table.rep th, table.rep td { border: 1px solid #b9c2cf; text-align: center; }
+table.rep td.l { text-align: left; }
+table.rep textarea { width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 4px; font: inherit; font-size: 13px; }
+table.rep tr.tot td { font-weight: 700; background: #f2f5f9; }

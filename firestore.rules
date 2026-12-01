@@ -66,6 +66,12 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // Shift report remarks.
+    match /shiftNotes/{id} {
+      allow read: if isActive();
+      allow write: if hasRole(['admin', 'weighbridge', 'shipping', 'stevedore']);
+    }
+
     // Activity log: anyone signed in adds their own entries; only admin reads; nobody edits or deletes.
     match /activityLog/{id} {
       allow create: if isActive() && request.resource.data.uid == request.auth.uid;

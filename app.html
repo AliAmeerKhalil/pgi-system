@@ -94,6 +94,44 @@
     </div>
   </section>
 
+  <!-- Everyone: reports -->
+  <section class="section" id="sec-rep">
+    <div class="card">
+      <div class="subtabs"><button data-r="shift" class="active">Shift loading report</button><button data-r="search">Search</button></div>
+      <div class="grid">
+        <div><label>Vessel / cargo</label><select id="rVessel"></select></div>
+        <div><button class="btn light" id="rReload">Reload data</button></div>
+      </div>
+      <div class="hint" id="rInfo"></div>
+    </div>
+
+    <div class="card mt" id="rShift">
+      <div class="grid">
+        <div><label>Shift date</label><input id="rDate" type="date"></div>
+        <div><label>Shift</label><select id="rShiftSel"></select></div>
+        <div><button class="btn" id="rShow">Show report</button></div>
+      </div>
+      <p class="muted">Trucks are counted in the shift in which they were discharged into the hold.</p>
+      <div id="rOut"></div>
+    </div>
+
+    <div class="card mt" id="rSearch" style="display:none">
+      <div class="grid">
+        <div><label>PGI from</label><input id="sFrom" type="datetime-local"></div>
+        <div><label>PGI to</label><input id="sTo" type="datetime-local"></div>
+        <div><label>Truck number</label><input id="sTruck" placeholder="all"></div>
+        <div><label>Hold</label><input id="sHold" placeholder="all"></div>
+        <div><button class="btn" id="sGo">Search</button></div>
+        <div><button class="btn light" id="sCsv">Export to Excel</button></div>
+      </div>
+      <div class="hint" id="sSum"></div>
+      <div style="overflow-x:auto">
+        <table class="mt"><thead><tr><th>Truck</th><th>Status</th><th>Payload</th><th>Gross</th><th>Empty</th><th>Net (<span class="u"></span>)</th>
+          <th>PGI time</th><th>Weighbridge</th><th>Hold</th><th>Discharged</th></tr></thead><tbody id="sRows"></tbody></table>
+      </div>
+    </div>
+  </section>
+
   <!-- Shared form dialog -->
   <dialog id="dlg">
     <form method="dialog" id="dlgForm">
@@ -179,6 +217,7 @@
         <div><label>Re-weigh skips every (days)</label><input id="sSkipDays" type="number" min="0"></div>
         <div><label>Container weight (KG)</label><input id="sCont" type="number" min="0"></div>
         <div><label>Auto sign-out after idle (minutes)</label><input id="sIdle" type="number" min="5"></div>
+        <div><label>Location (on reports)</label><input id="sLoc"></div>
       </div>
       <button class="btn mt" id="saveSettings">Save settings</button>
       <div class="error" id="sMsg"></div>
@@ -248,6 +287,8 @@
   import { createUser, listUsers, setActive, changeRole, issueNewPassword, isOnline } from "./js/users.js";
   import { getSettings, saveSettings, shiftEnd, getCurrentVessel, createVessel, updateVessel,
            listSkips, saveSkip, deleteSkip, skipIsOverdue, saveHolds } from "./js/settings.js";
+  import { listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
+    from "./js/reports.js";
   import { STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
            checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge } from "./js/trips.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
@@ -266,7 +307,7 @@
   const tabs = [["home", "Home"]];
   if (["admin", "weighbridge"].includes(me.role)) tabs.push(["weigh", "Weighbridge"]);
   if (["admin", "shipping", "stevedore"].includes(me.role)) tabs.push(["dis", "Discharge"]);
-  tabs.push(["track", "Tracking"]);
+  tabs.push(["track", "Tracking"], ["rep", "Reports"]);
   if (["admin", "shipping"].includes(me.role)) tabs.push(["vessel", "Vessel"]);
   if (me.role === "admin") tabs.push(["settings", "Settings"], ["users", "Users"]);
   tabs.push(["account", "My account"]);
@@ -278,6 +319,7 @@
     if (k === "vessel") renderVessel();
     if (k === "settings") renderSettings();
     if (k === "home") renderHome();
+    if (k === "rep") openReports();
     const live = k === "weigh" || k === "track" || k === "dis";
     $("statusBar").style.display = live && liveVessel ? "" : "none";
     $("trimBanner").style.display = live && liveVessel && $("trimBanner").textContent ? "" : "none";
@@ -433,6 +475,7 @@
     $("sSkipDays").value = settings.skipCheckDays;
     $("sCont").value = settings.containerDefaultKg;
     $("sIdle").value = settings.idleMinutes;
+    $("sLoc").value = settings.location;
     toggleSkipMode();
     renderSkips();
   }
@@ -466,7 +509,8 @@
         skipDefaultKg: num("sSkipDef"),
         skipCheckDays: num("sSkipDays"),
         containerDefaultKg: num("sCont"),
-        idleMinutes: num("sIdle", 5)
+        idleMinutes: num("sIdle", 5),
+        location: $("sLoc").value.trim() || "SULB WHARF"
       });
       await renderSettings();
       msg.className = "error ok"; msg.textContent = "Settings saved.";
@@ -972,6 +1016,218 @@
       $("disMsg1").className = "error ok"; $("disMsg1").textContent = `${t.truckNo} discharged into Hold ${h?.no}. It is back as Truck In.`;
     } catch (ex) { msg.textContent = ex.message; }
     $("disNext2").disabled = false;
+  };
+
+  // ---- Reports (everyone) ----
+  let repVessels = [], repSettings = null, repTrips = [], repTripsFor = null, repShift = null;
+  const ymdLocal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const dt = (ts) => ts ? ts.toDate().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+  const payloadName = (t) => t.carrierType === "skip" ? "Skip" : t.carrierType === "container" ? "Container" : "None";
+
+  async function openReports() {
+    if (!repSettings) {
+      repSettings = await getSettings();
+      const cur = await getCurrentVessel();
+      repVessels = await listVessels();
+      $("rVessel").innerHTML = repVessels.map(v =>
+        `<option value="${v.id}" ${cur && v.id === cur.id ? "selected" : ""}>${esc(v.name)} — ${esc(v.cargo)}${v.status === "active" ? " (current)" : ""}</option>`).join("")
+        || `<option value="">No vessels</option>`;
+      $("rShiftSel").innerHTML = [...repSettings.shifts].sort((a, b) => a.start.localeCompare(b.start))
+        .map(s => `<option>${esc(s.name)}</option>`).join("");
+      const cs = currentShift(repSettings.shifts);
+      $("rDate").value = cs.date; $("rShiftSel").value = cs.name;
+    }
+    await loadRepTrips();
+  }
+  async function loadRepTrips(force = false) {
+    const id = $("rVessel").value;
+    if (!id) return;
+    if (!force && repTripsFor === id) return;
+    $("rInfo").textContent = "Loading…";
+    repTrips = await loadVesselTrips(id);
+    repTripsFor = id;
+    $("rInfo").textContent = `${repTrips.length} weighed trips loaded for this vessel.`;
+    $("rOut").innerHTML = ""; $("sRows").innerHTML = ""; $("sSum").textContent = "";
+  }
+  $("rVessel").onchange = () => loadRepTrips();
+  $("rReload").onclick = () => loadRepTrips(true);
+  document.querySelector(".subtabs").addEventListener("click", (e) => {
+    const r = e.target.dataset.r; if (!r) return;
+    document.querySelectorAll(".subtabs button").forEach(b => b.classList.toggle("active", b.dataset.r === r));
+    $("rShift").style.display = r === "shift" ? "" : "none";
+    $("rSearch").style.display = r === "search" ? "" : "none";
+  });
+
+  // Shift loading report
+  $("rShow").onclick = async () => {
+    try {
+      await loadRepTrips(true);
+      const vessel = repVessels.find(v => v.id === $("rVessel").value);
+      const fresh = await getCurrentVessel();
+      if (fresh && fresh.id === vessel.id) Object.assign(vessel, fresh);   // latest stowage plan
+      const date = $("rDate").value, shift = $("rShiftSel").value;
+      if (!date) throw new Error("Choose the shift date");
+      const range = shiftRange(repSettings.shifts, date, shift);
+      const rep = buildShiftReport(repTrips, vessel.holds || {}, range.start, range.end);
+      const notes = await getNotes(vessel.id, date, shift);
+      repShift = { vessel, date, shift, range, rep, notes, list: shiftTrips(repTrips, range.start, range.end) };
+      drawShiftReport();
+    } catch (ex) { $("rOut").innerHTML = `<div class="error">${esc(ex.message)}</div>`; }
+  };
+
+  function shiftReportRows() {
+    const { vessel, rep } = repShift;
+    const holds = Object.keys(rep.rows).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const out = [];
+    for (const no of holds) {
+      const r = rep.rows[no], target = vessel.holds?.[no]?.targetKg || 0;
+      const lines = [["skip", "SKIPS"], ["container", "CONTAINER"]];
+      if (r.none.totCount) lines.push(["none", "NO PAYLOAD"]);
+      const holdTot = lines.reduce((a, [k]) => a + r[k].totKg, 0);
+      lines.forEach(([k, label], i) => out.push({ no, first: i === 0, span: lines.length, label, c: r[k], target, balance: target - holdTot }));
+    }
+    return out;
+  }
+
+  function drawShiftReport() {
+    const { vessel, date, shift, range, rep, notes, list } = repShift;
+    const rows = shiftReportRows();
+    const sum = rows.reduce((a, r) => ({ count: a.count + r.c.count, kg: a.kg + r.c.kg, totCount: a.totCount + r.c.totCount, totKg: a.totKg + r.c.totKg }),
+                            { count: 0, kg: 0, totCount: 0, totKg: 0 });
+    const target = Object.values(vessel.holds || {}).reduce((a, h) => a + h.targetKg, 0);
+    const canNote = me.role !== "visitor";
+    $("rOut").innerHTML = `
+      <p><b>${esc(vessel.name)}</b> — ${esc(vessel.cargo)} · ${esc(shift)} ${date} · ${range.from} to ${range.to}</p>
+      <div style="overflow-x:auto"><table class="rep">
+        <thead><tr><th>Hold</th><th>Cargo</th><th>Total skips/cnt</th><th>Weight (MT)</th><th>Grand total skips/cnt</th>
+          <th>Grand total weight (MT)</th><th>Stowage (MT)</th><th>Balance to load (MT)</th><th>Remarks</th></tr></thead>
+        <tbody>${rows.map(r => `<tr>
+          ${r.first ? `<td rowspan="${r.span}"><b>${esc(r.no)}</b></td>` : ""}
+          <td>${r.label}</td><td>${r.c.count || ""}</td><td>${r.c.kg ? mt(r.c.kg) : ""}</td>
+          <td>${r.c.totCount || ""}</td><td>${r.c.totKg ? mt(r.c.totKg) : ""}</td>
+          ${r.first ? `<td rowspan="${r.span}">${mt(r.target)}</td><td rowspan="${r.span}">${mt(r.balance)}</td>
+            <td rowspan="${r.span}">${canNote ? `<textarea data-note="${esc(r.no)}">${esc(notes[r.no] || "")}</textarea>` : esc(notes[r.no] || "")}</td>` : ""}
+        </tr>`).join("")}
+        <tr class="tot"><td colspan="2">TOTAL</td><td>${sum.count}</td><td>${mt(sum.kg)}</td><td>${sum.totCount}</td><td>${mt(sum.totKg)}</td>
+          <td>${mt(target)}</td><td>${mt(target - sum.totKg)}</td><td></td></tr>
+        </tbody></table></div>
+      ${rep.pending.length ? `<p class="mt"><b>Loaded, not yet discharged at end of shift:</b> ${rep.pending.length} trucks, ${mt(rep.pending.reduce((a, t) => a + t.netKg, 0))} MT
+        (${rep.pending.map(t => esc(t.truckNo)).join(", ")})</p>` : ""}
+      <div class="actions mt">
+        ${canNote ? `<button class="btn light" id="rSaveNotes">Save remarks</button>` : ""}
+        <button class="btn" id="rPrint">Print / PDF</button>
+        <button class="btn light" id="rCsv">Export to Excel</button>
+      </div>
+      <div class="error" id="rMsg"></div>
+      <h3 class="mt">Trucks discharged in this shift (${list.length})</h3>
+      <div style="overflow-x:auto"><table><thead><tr><th>Truck</th><th>Payload</th><th>Net (MT)</th><th>Hold</th><th>PGI</th><th>Discharged</th><th>By</th></tr></thead>
+        <tbody>${list.map(t => `<tr><td>${esc(t.truckNo)}</td><td>${payloadName(t)} ${esc(t.skipNo || "")}</td><td>${mt(t.netKg)}</td>
+          <td>${esc(t.holdNo)}</td><td>${dt(t.pgiAt)}</td><td>${dt(t.dischargedAt)}</td><td>${esc(t.dischargedByName || "")}</td></tr>`).join("")
+          || `<tr><td colspan="7" class="muted">None</td></tr>`}</tbody></table></div>`;
+    $("rPrint").onclick = printShiftReport;
+    $("rCsv").onclick = csvShiftReport;
+    if (canNote) $("rSaveNotes").onclick = async () => {
+      try {
+        const remarks = {};
+        document.querySelectorAll("[data-note]").forEach(x => { if (x.value.trim()) remarks[x.dataset.note] = x.value.trim(); });
+        await saveNotes(vessel.id, date, shift, remarks);
+        repShift.notes = remarks;
+        $("rMsg").className = "error ok"; $("rMsg").textContent = "Remarks saved.";
+      } catch (ex) { $("rMsg").className = "error"; $("rMsg").textContent = ex.message; }
+    };
+  }
+
+  function currentNotes() {
+    const n = { ...repShift.notes };
+    document.querySelectorAll("[data-note]").forEach(x => n[x.dataset.note] = x.value.trim());
+    return n;
+  }
+
+  function printShiftReport() {
+    const { vessel, date, shift, range, rep } = repShift;
+    const notes = currentNotes(), rows = shiftReportRows();
+    const sum = rows.reduce((a, r) => ({ count: a.count + r.c.count, kg: a.kg + r.c.kg, totCount: a.totCount + r.c.totCount, totKg: a.totKg + r.c.totKg }),
+                            { count: 0, kg: 0, totCount: 0, totKg: 0 });
+    const target = Object.values(vessel.holds || {}).reduce((a, h) => a + h.targetKg, 0);
+    const logo = new URL("img/logo.jpg", location.href).href;
+    const [y, m, d] = date.split("-");
+    const win = window.open("", "_blank");
+    if (!win) { alert("Allow pop-ups for this site to print."); return; }
+    win.document.write(`<html><head><title>Loading Report ${esc(vessel.name)} ${date} ${esc(shift)}</title><style>
+      @page { size: A4 landscape; margin: 12mm; }
+      body { font-family: Arial, sans-serif; font-size: 12px; color: #000; }
+      .head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 10px; }
+      .head table td { padding: 3px 12px 3px 0; } .head b { display: inline-block; min-width: 90px; }
+      h1 { font-size: 18px; margin: 0 0 8px; }
+      table.r { width: 100%; border-collapse: collapse; }
+      table.r th, table.r td { border: 1px solid #000; padding: 6px 4px; text-align: center; }
+      table.r th { background: #e6e6e6; font-size: 11px; }
+      table.r td.rm { text-align: left; font-size: 11px; width: 22%; }
+      tr.tot td { font-weight: bold; background: #f0f0f0; }
+      .foot { margin-top: 14px; display: flex; justify-content: space-between; font-size: 11px; }
+    </style></head><body>
+      <div class="head">
+        <div><h1>DRI LOADING REPORT</h1><table>
+          <tr><td><b>LOCATION</b></td><td>${esc(repSettings.location)}</td></tr>
+          <tr><td><b>VESSEL</b></td><td>${esc(vessel.name)} — ${esc(vessel.cargo)}</td></tr>
+          <tr><td><b>DATE</b></td><td>${d}/${m}/${y}</td></tr>
+          <tr><td><b>SHIFT</b></td><td>${esc(shift)} &nbsp; FROM ${range.from} &nbsp; TO ${range.to}</td></tr>
+        </table></div>
+        <img src="${logo}" style="height:70px">
+      </div>
+      <table class="r"><thead><tr><th>HOLD</th><th>CARGO</th><th>TOTAL SKIPS/CNT</th><th>WEIGHT (MT)</th><th>GRAND TOTAL SKIPS/CNT</th>
+        <th>GRAND TOTAL WEIGHT (MT)</th><th>STOWAGE (MT)</th><th>BALANCE TO LOAD (MT)</th><th>REMARKS</th></tr></thead><tbody>
+        ${rows.map(r => `<tr>${r.first ? `<td rowspan="${r.span}"><b>${esc(r.no)}</b></td>` : ""}
+          <td>${r.label}</td><td>${r.c.count || ""}</td><td>${r.c.kg ? mt(r.c.kg) : ""}</td><td>${r.c.totCount || ""}</td><td>${r.c.totKg ? mt(r.c.totKg) : ""}</td>
+          ${r.first ? `<td rowspan="${r.span}">${mt(r.target)}</td><td rowspan="${r.span}">${mt(r.balance)}</td>
+          <td rowspan="${r.span}" class="rm">${esc(notes[r.no] || "")}</td>` : ""}</tr>`).join("")}
+        <tr class="tot"><td colspan="2">TOTAL</td><td>${sum.count}</td><td>${mt(sum.kg)}</td><td>${sum.totCount}</td><td>${mt(sum.totKg)}</td>
+          <td>${mt(target)}</td><td>${mt(target - sum.totKg)}</td><td></td></tr>
+      </tbody></table>
+      ${rep.pending.length ? `<p>Loaded, not yet discharged at end of shift: ${rep.pending.length} trucks, ${mt(rep.pending.reduce((a, t) => a + t.netKg, 0))} MT</p>` : ""}
+      <div class="foot"><span>Printed by ${esc(me.name)} — ${new Date().toLocaleString("en-GB")}</span><span>PGI System ${APP_VERSION}</span></div>
+      <script>window.onload = () => window.print();<\/script></body></html>`);
+    win.document.close();
+  }
+
+  function csvShiftReport() {
+    const { vessel, date, shift, list } = repShift;
+    const notes = currentNotes();
+    const rows = shiftReportRows().map(r => [r.no, r.label, r.c.count, mt(r.c.kg), r.c.totCount, mt(r.c.totKg),
+      r.first ? mt(r.target) : "", r.first ? mt(r.balance) : "", r.first ? notes[r.no] || "" : ""]);
+    rows.push([], ["Truck", "Payload", "Net (MT)", "Hold", "PGI", "Discharged", "By"]);
+    list.forEach(t => rows.push([t.truckNo, `${payloadName(t)} ${t.skipNo || ""}`.trim(), mt(t.netKg), t.holdNo, dt(t.pgiAt), dt(t.dischargedAt), t.dischargedByName || ""]));
+    downloadCsv(`Loading report ${vessel.name} ${date} ${shift}.csv`,
+      ["Hold", "Cargo", "Total skips/cnt", "Weight (MT)", "Grand total skips/cnt", "Grand total weight (MT)", "Stowage (MT)", "Balance to load (MT)", "Remarks"], rows);
+  }
+
+  // Search
+  let searchRes = [];
+  $("sGo").onclick = async () => {
+    await loadRepTrips();
+    const from = $("sFrom").value ? new Date($("sFrom").value).getTime() : -Infinity;
+    const to = $("sTo").value ? new Date($("sTo").value).getTime() : Infinity;
+    const truck = cleanTruckNo($("sTruck").value), hold = $("sHold").value.trim().toUpperCase();
+    searchRes = repTrips.filter(t => {
+      const p = t.pgiAt ? t.pgiAt.toMillis() : null;
+      return p !== null && p >= from && p <= to && (!truck || t.truckNo.includes(truck)) && (!hold || t.holdNo === hold);
+    }).sort((a, b) => a.pgiAt.toMillis() - b.pgiAt.toMillis());
+    const tot = searchRes.reduce((a, t) => a + t.netKg, 0);
+    $("sSum").textContent = `${searchRes.length} trips · net ${w(tot)}`;
+    $("sRows").innerHTML = searchRes.map(t => `<tr class="r-${t.status}">
+      <td><b>${esc(t.truckNo)}</b></td><td>${STATUS[t.status]}</td><td>${payloadName(t)} ${esc(t.skipNo || "")}</td>
+      <td>${wn(t.grossKg)}</td><td>${wn(t.emptyKg)}</td><td>${wn(t.netKg)}</td><td>${dt(t.pgiAt)}</td>
+      <td>${esc(t.pgiByName || "")}</td><td>${esc(t.holdNo || "—")}</td><td>${dt(t.dischargedAt)}</td></tr>`).join("")
+      || `<tr><td colspan="10" class="muted">No trips match.</td></tr>`;
+  };
+  $("sCsv").onclick = () => {
+    if (!searchRes.length) { alert("Run a search first."); return; }
+    const v = repVessels.find(x => x.id === repTripsFor);
+    downloadCsv(`Trips ${v?.name || ""}.csv`,
+      ["Vessel", "Cargo", "Truck", "Status", "Payload", "Skip no", "Gross (KG)", "Truck empty (KG)", "Payload (KG)", "Net (KG)", "Net (MT)",
+       "PGI time", "Weighbridge", "Hold", "Discharged", "Stevedore", "Over-limit approval"],
+      searchRes.map(t => [v?.name, v?.cargo, t.truckNo, STATUS[t.status], payloadName(t), t.skipNo, t.grossKg, t.emptyKg, t.carrierKg, t.netKg,
+        mt(t.netKg), dt(t.pgiAt), t.pgiByName, t.holdNo, dt(t.dischargedAt), t.dischargedByName, t.overrideBy ? `${t.overrideBy}: ${t.overrideReason}` : ""]));
   };
 
   // ---- Own password ----
