@@ -7,7 +7,7 @@ import { getAuth, signInWithEmailAndPassword, EmailAuthProvider, reauthenticateW
 import { getFirestore, doc, getDoc, collection, query, where, onSnapshot, runTransaction, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
-export const STATUS = { truck_in: "Truck In", loaded: "Loaded", discharged: "Discharged" };
+export const STATUS = { truck_in: "Truck In", loaded: "Loaded", discharged: "Discharged", cancelled: "Cancelled" };
 
 // ---- Shifts and the operational day (uses this PC's clock) ----
 const toMin = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };

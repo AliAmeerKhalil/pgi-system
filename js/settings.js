@@ -134,3 +134,27 @@ export async function saveHolds(vessel, rows) {
   await updateDoc(doc(db, "vessels", vessel.id), { holds });
   await logAction("stowage plan change", `${vessel.name} | ${before || "(none)"} → ${after}`);
 }
+
+// ---- Close (archive) a vessel: hidden from everyone except admin, nothing deleted ----
+export async function closeVessel(vessel, clearTrucks) {
+  const { writeBatch } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+  const open = await getDocs(query(collection(db, "trips"), where("vesselId", "==", vessel.id),
+                                   where("status", "in", ["truck_in", "loaded"])));
+  const trucks = await getDocs(collection(db, "trucks"));
+  const openIds = new Set(open.docs.map(d => d.id));
+  const ops = [];
+  open.docs.forEach(d => ops.push(b => b.update(d.ref, { status: "cancelled", cancelledReason: "vessel closed" })));
+  trucks.docs.forEach(d => {
+    if (clearTrucks) ops.push(b => b.delete(d.ref));
+    else if (openIds.has(d.data().openTripId)) ops.push(b => b.update(d.ref, { openTripId: "" }));
+  });
+  ops.push(b => b.update(doc(db, "vessels", vessel.id),
+    { status: "closed", closedAt: serverTimestamp(), closedBy: window.__profile?.name || "" }));
+  ops.push(b => b.set(doc(db, "settings", "current"), { vesselId: "" }));
+  for (let i = 0; i < ops.length; i += 400) {          // a batch holds up to 500 writes
+    const b = writeBatch(db);
+    ops.slice(i, i + 400).forEach(f => f(b));
+    await b.commit();
+  }
+  await logAction("close vessel", `${vessel.name} | ${open.size} open trips cancelled${clearTrucks ? " | trucks list cleared" : ""}`);
+}

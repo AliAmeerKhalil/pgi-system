@@ -127,10 +127,13 @@
       <div class="hint" id="sSum"></div>
       <div style="overflow-x:auto">
         <table class="mt"><thead><tr><th>Truck</th><th>Status</th><th>Payload</th><th>Gross</th><th>Empty</th><th>Net (<span class="u"></span>)</th>
-          <th>PGI time</th><th>Weighbridge</th><th>Hold</th><th>Discharged</th></tr></thead><tbody id="sRows"></tbody></table>
+          <th>PGI time</th><th>Weighbridge</th><th>Hold</th><th>Discharged</th><th></th></tr></thead><tbody id="sRows"></tbody></table>
       </div>
     </div>
   </section>
+
+  <dialog id="choice"><form method="dialog"><h3 id="chTitle"></h3><p class="muted" id="chText"></p>
+    <div class="actions mt" id="chBtns"></div></form></dialog>
 
   <!-- Shared form dialog -->
   <dialog id="dlg">
@@ -173,6 +176,16 @@
         <button class="btn" id="saveStow">Save plan</button>
       </div>
       <div class="error" id="stowMsg"></div>
+    </div>
+
+    <div class="card mt danger" id="closeCard" style="display:none">
+      <h2>Close vessel</h2>
+      <p class="muted">Use when loading is finished, or to put test data away. The vessel and its trips are kept,
+        but disappear from every screen. Only the admin can still open them in Reports. Trucks still in the system are cancelled.</p>
+      <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="clearTrucks" style="width:auto">
+        Also clear the trucks list (saved empty weights) — tick this when removing test data</label>
+      <button class="btn bad mt" id="closeBtn">Close this vessel</button>
+      <div class="error" id="closeMsg"></div>
     </div>
   </section>
 
@@ -286,7 +299,7 @@
   import { requireLogin, logout, logAction } from "./js/session.js";
   import { createUser, listUsers, setActive, changeRole, issueNewPassword, isOnline } from "./js/users.js";
   import { getSettings, saveSettings, shiftEnd, getCurrentVessel, createVessel, updateVessel,
-           listSkips, saveSkip, deleteSkip, skipIsOverdue, saveHolds } from "./js/settings.js";
+           listSkips, saveSkip, deleteSkip, skipIsOverdue, saveHolds, closeVessel } from "./js/settings.js";
   import { listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
     from "./js/reports.js";
   import { STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
@@ -434,6 +447,7 @@
     $("vMaxCont").value = vessel ? vessel.maxContainerKg / 1000 : "";
     $("vBtn").textContent = vessel ? "Save changes" : "Start vessel";
     $("stowCard").style.display = vessel ? "" : "none";
+    $("closeCard").style.display = vessel && me.role === "admin" ? "" : "none";
     stowRows = vessel ? Object.entries(vessel.holds || {})
       .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
       .map(([no, h]) => ({ no, targetMt: h.targetKg / 1000, loadedKg: h.loadedKg || 0 })) : [];
@@ -568,6 +582,18 @@
       };
       d.returnValue = "";
       d.showModal();
+    });
+  }
+
+  // Dialog with custom buttons; resolves with the chosen key.
+  function choose(title, text, buttons) {
+    return new Promise((resolve) => {
+      $("chTitle").textContent = title; $("chText").textContent = text;
+      $("chBtns").innerHTML = buttons.map(([k, label], i) =>
+        `<button class="btn ${i ? "light" : ""}" value="${k}">${esc(label)}</button>`).join("");
+      const d = $("choice");
+      d.onclose = () => resolve(d.returnValue || buttons[buttons.length - 1][0]);
+      d.returnValue = ""; d.showModal();
     });
   }
 
@@ -821,30 +847,38 @@
       $("pgiBtn").disabled = true;
       const done = await pgi(t, gross, payload, override);
       closePgi();
-      if (confirm(`PGI done: ${t.truckNo}, net ${w(done)}.\n\nPrint the ticket?`)) printTicket({ ...t, ...payload }, gross, done);
+      const saved = { ...t, ...payload, grossKg: gross, netKg: done, pgiByName: me.name };
+      const choice = await choose(`PGI saved — ${t.truckNo}`, `Net ${w(done)}. You can print the ticket now or later from Tracking or Reports.`,
+                                  [["print", "Print ticket"], ["close", "Save only"]]);
+      if (choice === "print") printTicket(saved, liveVessel);
     } catch (ex) { msg.textContent = ex.message; }
     $("pgiBtn").disabled = false;
   };
 
-  function printTicket(t, gross, net) {
-    const sh = currentShift(liveSettings.shifts), now = new Date().toLocaleString("en-GB");
-    const w = window.open("", "_blank", "width=420,height=600");
-    if (!w) { alert("Allow pop-ups for this site to print tickets."); return; }
-    w.document.write(`<html><head><title>Ticket ${esc(t.truckNo)}</title>
-      <style>body{font-family:Arial;padding:16px;font-size:14px}h2{margin:0 0 4px}td{padding:4px 0}td:last-child{text-align:right;font-weight:bold}table{width:100%;border-collapse:collapse}.l{border-top:1px dashed #000}</style></head>
-      <body><h2>PGI Ticket</h2><div>${esc(liveVessel.name)} — ${esc(liveVessel.cargo)}</div><br>
+  // Ticket from the saved trip. Works right after PGI or any time later (reprint).
+  async function printTicket(t, vessel, reprint = false) {
+    const st = repSettings || liveSettings || await getSettings();
+    const when = t.pgiAt ? t.pgiAt.toDate() : new Date();
+    const sh = currentShift(st.shifts, when);
+    const win = window.open("", "_blank", "width=420,height=640");
+    if (!win) { alert("Allow pop-ups for this site to print tickets."); return; }
+    win.document.write(`<html><head><title>Ticket ${esc(t.truckNo)}</title>
+      <style>body{font-family:Arial;padding:16px;font-size:14px}h2{margin:0 0 4px}td{padding:4px 0}td:last-child{text-align:right;font-weight:bold}table{width:100%;border-collapse:collapse}.l{border-top:1px dashed #000}.rp{font-size:12px;border:1px solid #000;display:inline-block;padding:1px 6px;margin-left:6px}</style></head>
+      <body><h2>PGI Ticket${reprint ? '<span class="rp">COPY</span>' : ""}</h2><div>${esc(vessel?.name || "")} — ${esc(vessel?.cargo || "")}</div><br>
       <table>
         <tr><td>Truck</td><td>${esc(t.truckNo)}</td></tr>
         <tr><td>Skip / container</td><td>${esc(carrierLabel(t))}</td></tr>
-        <tr class="l"><td>Gross</td><td>${gross.toLocaleString()} KG</td></tr>
+        <tr class="l"><td>Gross</td><td>${t.grossKg.toLocaleString()} KG</td></tr>
         <tr><td>Truck empty</td><td>${t.emptyKg.toLocaleString()} KG</td></tr>
         <tr><td>Skip / container weight</td><td>${t.carrierKg.toLocaleString()} KG</td></tr>
-        <tr class="l"><td>Net</td><td>${net.toLocaleString()} KG (${mt(net)} MT)</td></tr>
-        <tr class="l"><td>Date / time</td><td>${now}</td></tr>
+        <tr class="l"><td>Net</td><td>${t.netKg.toLocaleString()} KG (${mt(t.netKg)} MT)</td></tr>
+        <tr class="l"><td>PGI date / time</td><td>${when.toLocaleString("en-GB")}</td></tr>
         <tr><td>Shift</td><td>${esc(sh.name)}</td></tr>
-        <tr><td>Weighbridge</td><td>${esc(me.name)}</td></tr>
+        <tr><td>Weighbridge</td><td>${esc(t.pgiByName || me.name)}</td></tr>
+        ${reprint ? `<tr><td>Reprinted by</td><td>${esc(me.name)}, ${new Date().toLocaleString("en-GB")}</td></tr>` : ""}
       </table><script>window.onload=()=>{window.print();}<\/script></body></html>`);
-    w.document.close();
+    win.document.close();
+    if (reprint) logAction("reprint ticket", t.truckNo);
   }
 
   // ---- Tracking (everyone) ----
@@ -869,6 +903,7 @@
         <td>${esc(t.holdNo || "—")}</td>
         <td>${fmtTime(t.pgiAt || t.inAt)}</td>
         <td class="actions">
+          ${t.status === "loaded" && me.role !== "visitor" ? `<button class="btn small light" data-tik="${t.id}">Ticket</button>` : ""}
           ${canHold && t.status === "loaded" ? (t.held
               ? `<button class="btn small" data-rel="${t.id}">Release</button>`
               : `<button class="btn small light" data-hold="${t.id}">Hold</button>`) : ""}
@@ -878,9 +913,10 @@
   }
   $("trackRows").addEventListener("click", async (e) => {
     const ds = e.target.dataset;
-    const t = openTrips.find(x => x.id === (ds.tdel || ds.hold || ds.rel));
+    const t = openTrips.find(x => x.id === (ds.tdel || ds.hold || ds.rel || ds.tik));
     if (!t) return;
     try {
+      if (ds.tik) printTicket(t, liveVessel, true);
       if (ds.tdel) await removeTrip(t);
       if (ds.hold) {
         const r = await ask(`Hold ${t.truckNo}`, "The stevedore won't be able to discharge this truck until it is released.",
@@ -890,6 +926,20 @@
       if (ds.rel && confirm(`Release ${t.truckNo} for discharge?`)) await setHold(t, false);
     } catch (ex) { alert(ex.message); }
   });
+
+  $("closeBtn").onclick = async () => {
+    const msg = $("closeMsg"); msg.className = "error"; msg.textContent = "";
+    try {
+      const r = await ask(`Close ${vessel.name}`, "Type the vessel name exactly to confirm, and your password.",
+                          [{ id: "name", label: "Vessel name" }, { id: "pw", label: "Your password", type: "password" }]);
+      if (!r) return;
+      if (r.name !== vessel.name) throw new Error("The vessel name does not match.");
+      await checkOwnPassword(r.pw);
+      await closeVessel(vessel, $("clearTrucks").checked);
+      alert(`${vessel.name} is closed. The page will reload.`);
+      location.reload();
+    } catch (ex) { msg.textContent = ex.message; }
+  };
 
   // ---- Stowage plan (shipping + admin) ----
   let stowRows = [];
@@ -1028,9 +1078,9 @@
     if (!repSettings) {
       repSettings = await getSettings();
       const cur = await getCurrentVessel();
-      repVessels = await listVessels();
+      repVessels = (await listVessels()).filter(v => me.role === "admin" || v.status === "active");
       $("rVessel").innerHTML = repVessels.map(v =>
-        `<option value="${v.id}" ${cur && v.id === cur.id ? "selected" : ""}>${esc(v.name)} — ${esc(v.cargo)}${v.status === "active" ? " (current)" : ""}</option>`).join("")
+        `<option value="${v.id}" ${cur && v.id === cur.id ? "selected" : ""}>${esc(v.name)} — ${esc(v.cargo)}${v.status === "active" ? " (current)" : " (closed)"}</option>`).join("")
         || `<option value="">No vessels</option>`;
       $("rShiftSel").innerHTML = [...repSettings.shifts].sort((a, b) => a.start.localeCompare(b.start))
         .map(s => `<option>${esc(s.name)}</option>`).join("");
@@ -1217,9 +1267,14 @@
     $("sRows").innerHTML = searchRes.map(t => `<tr class="r-${t.status}">
       <td><b>${esc(t.truckNo)}</b></td><td>${STATUS[t.status]}</td><td>${payloadName(t)} ${esc(t.skipNo || "")}</td>
       <td>${wn(t.grossKg)}</td><td>${wn(t.emptyKg)}</td><td>${wn(t.netKg)}</td><td>${dt(t.pgiAt)}</td>
-      <td>${esc(t.pgiByName || "")}</td><td>${esc(t.holdNo || "—")}</td><td>${dt(t.dischargedAt)}</td></tr>`).join("")
-      || `<tr><td colspan="10" class="muted">No trips match.</td></tr>`;
+      <td>${esc(t.pgiByName || "")}</td><td>${esc(t.holdNo || "—")}</td><td>${dt(t.dischargedAt)}</td>
+      <td>${me.role !== "visitor" ? `<button class="btn small light" data-stik="${t.id}">Ticket</button>` : ""}</td></tr>`).join("")
+      || `<tr><td colspan="11" class="muted">No trips match.</td></tr>`;
   };
+  $("sRows").addEventListener("click", (e) => {
+    const t = searchRes.find(x => x.id === e.target.dataset.stik);
+    if (t) printTicket(t, repVessels.find(v => v.id === repTripsFor), true);
+  });
   $("sCsv").onclick = () => {
     if (!searchRes.length) { alert("Run a search first."); return; }
     const v = repVessels.find(x => x.id === repTripsFor);

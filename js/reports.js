@@ -53,7 +53,7 @@ export function buildShiftReport(trips, holds, start, end) {
   // Loaded before the end of the shift but not discharged by then.
   const pending = trips.filter(t => {
     const p = ms(t.pgiAt), d = ms(t.dischargedAt);
-    return p !== null && p < b && (d === null || d >= b);
+    return t.status !== "cancelled" && p !== null && p < b && (d === null || d >= b);
   });
   return { rows, pending };
 }

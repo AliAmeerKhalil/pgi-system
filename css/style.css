@@ -106,3 +106,4 @@ table.rep th, table.rep td { border: 1px solid #b9c2cf; text-align: center; }
 table.rep td.l { text-align: left; }
 table.rep textarea { width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 4px; font: inherit; font-size: 13px; }
 table.rep tr.tot td { font-weight: 700; background: #f2f5f9; }
+.card.danger { border-color: #f0a0a0; }
