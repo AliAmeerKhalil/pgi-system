@@ -8,6 +8,8 @@ service cloud.firestore {
     function isActive() { return signedIn() && exists(profilePath()) && me().active == true; }
     function isAdmin() { return isActive() && me().role == 'admin'; }
     function isBootstrap() { return signedIn() && request.auth.uid == 'TrCcHOcMNBQJxuOLnoflBkWQgXG3'; }
+    function isShipping() { return isActive() && me().role in ['admin', 'shipping']; }
+    function hasRole(roleList) { return isActive() && me().role in roleList; }
 
     // User profiles
     match /users/{uid} {
@@ -27,19 +29,34 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    function isShipping() { return isActive() && me().role in ['admin', 'shipping']; }
-
     // System settings (admin). The "current" doc points to the active vessel (shipping can set it).
     match /settings/{id} {
       allow read: if isActive();
       allow write: if isAdmin() || (id == 'current' && isShipping());
     }
 
-    // Vessels: shipping and admin create and edit; never deleted (archived later).
+    // Vessels: shipping and admin create and edit; the weighbridge only moves the running totals.
     match /vessels/{id} {
       allow read: if isActive();
-      allow create, update: if isShipping();
+      allow create: if isShipping();
+      allow update: if isShipping()
+        || (hasRole(['weighbridge']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['loadedKg', 'tripCount']));
       allow delete: if false;
+    }
+
+    // Trucks master: saved empty weight and the truck's open trip.
+    match /trucks/{no} {
+      allow read: if isActive();
+      allow write: if hasRole(['admin', 'weighbridge', 'shipping', 'stevedore']);
+    }
+
+    // Trips: one document per truck trip.
+    match /trips/{id} {
+      allow read: if isActive();
+      allow create: if hasRole(['admin', 'weighbridge'])
+        && request.resource.data.status == 'truck_in' && request.resource.data.inBy == request.auth.uid;
+      allow update: if hasRole(['admin', 'weighbridge', 'shipping', 'stevedore']);
+      allow delete: if hasRole(['admin']) || (hasRole(['weighbridge']) && resource.data.status == 'truck_in');
     }
 
     // Skips and their empty weights (admin).

@@ -25,6 +25,80 @@
     </div>
   </section>
 
+  <!-- Status bar shared by weighbridge and tracking -->
+  <div class="card statusbar" id="statusBar" style="display:none"></div>
+  <div class="banner" id="trimBanner" style="display:none"></div>
+
+  <!-- Weighbridge + Admin -->
+  <section class="section" id="sec-weigh">
+    <div class="two">
+      <div class="card">
+        <h2>Truck In</h2>
+        <form id="inForm">
+          <label>Truck number</label>
+          <input id="tNo" autocomplete="off">
+          <div class="hint" id="tInfo"></div>
+          <label>Empty weight (KG)</label>
+          <input id="tEmpty" type="number" min="0">
+          <label>Carrier</label>
+          <select id="tCarrier">
+            <option value="skip">Skip</option>
+            <option value="container">Container</option>
+            <option value="none">No carrier</option>
+          </select>
+          <div id="tSkipWrap"><label>Skip number</label><input id="tSkip" autocomplete="off"></div>
+          <div class="hint" id="tCarrierInfo"></div>
+          <button class="btn full" id="inBtn">Register Truck In</button>
+          <div class="error" id="inMsg"></div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>PGI — trucks waiting</h2>
+        <table>
+          <thead><tr><th>Truck</th><th>Carrier</th><th>Tare (KG)</th><th>In</th><th></th></tr></thead>
+          <tbody id="waitRows"></tbody>
+        </table>
+        <div id="pgiBox" class="pgibox" style="display:none">
+          <h3 id="pgiTitle"></h3>
+          <div class="kv" id="pgiInfo"></div>
+          <label>Gross weight from the scale (KG)</label>
+          <input id="pGross" type="number" min="0">
+          <div class="net" id="pNet">Net: —</div>
+          <div class="actions mt">
+            <button class="btn" id="pgiBtn">Digital PGI</button>
+            <button class="btn light" id="pgiCancel">Cancel</button>
+          </div>
+          <div class="error" id="pgiMsg"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Everyone: live tracking -->
+  <section class="section" id="sec-track">
+    <div class="card">
+      <h2>Truck tracking <span class="muted" id="trackCount"></span></h2>
+      <table>
+        <thead><tr><th>Truck</th><th>Status</th><th>Carrier</th><th>Net (MT)</th><th>Hold</th><th>Last update</th><th id="trackActHead"></th></tr></thead>
+        <tbody id="trackRows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Shared form dialog -->
+  <dialog id="dlg">
+    <form method="dialog" id="dlgForm">
+      <h3 id="dlgTitle"></h3>
+      <p class="muted" id="dlgText"></p>
+      <div id="dlgFields"></div>
+      <div class="actions mt">
+        <button class="btn" value="ok">OK</button>
+        <button class="btn light" value="cancel" formnovalidate>Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Shipping + Admin: vessel -->
   <section class="section" id="sec-vessel">
     <div class="card">
@@ -35,7 +109,8 @@
         <div><label>Cargo name</label><input id="vCargo"></div>
         <div><label>Total quantity (MT)</label><input id="vTotal" type="number" step="0.001" min="0"></div>
         <div><label>Trimming quantity (MT)</label><input id="vTrim" type="number" step="0.001" min="0"></div>
-        <div><label>Max load per trip (MT)</label><input id="vMax" type="number" step="0.001" min="0"></div>
+        <div><label>Max net per skip (MT)</label><input id="vMaxSkip" type="number" step="0.001" min="0"></div>
+        <div><label>Max net per container (MT)</label><input id="vMaxCont" type="number" step="0.001" min="0"></div>
         <div><button class="btn" id="vBtn">Save</button></div>
       </form>
       <div class="error" id="vMsg"></div>
@@ -54,7 +129,7 @@
     <div class="card mt">
       <h2>Weighing rules</h2>
       <div class="grid">
-        <div><label>Empty-weight change warning (KG)</label><input id="sTare" type="number" min="0"></div>
+        <div><label>Empty-weight change warning (KG, 0 = off)</label><input id="sTare" type="number" min="0"></div>
         <div><label>Skip weight mode</label>
           <select id="sSkipMode"><option value="number">By skip number</option><option value="default">One default weight</option></select></div>
         <div id="sSkipDefWrap"><label>Default skip weight (KG)</label><input id="sSkipDef" type="number" min="0"></div>
@@ -130,6 +205,8 @@
   import { createUser, listUsers, setActive, changeRole, issueNewPassword, isOnline } from "./js/users.js";
   import { getSettings, saveSettings, shiftEnd, getCurrentVessel, createVessel, updateVessel,
            listSkips, saveSkip, deleteSkip, skipIsOverdue } from "./js/settings.js";
+  import { STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
+           checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel } from "./js/trips.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
@@ -144,6 +221,8 @@
 
   // Menu depends on level.
   const tabs = [["home", "Home"]];
+  if (["admin", "weighbridge"].includes(me.role)) tabs.push(["weigh", "Weighbridge"]);
+  tabs.push(["track", "Tracking"]);
   if (["admin", "shipping"].includes(me.role)) tabs.push(["vessel", "Vessel"]);
   if (me.role === "admin") tabs.push(["settings", "Settings"], ["users", "Users"]);
   tabs.push(["account", "My account"]);
@@ -155,6 +234,10 @@
     if (k === "vessel") renderVessel();
     if (k === "settings") renderSettings();
     if (k === "home") renderHome();
+    const live = k === "weigh" || k === "track";
+    $("statusBar").style.display = live && liveVessel ? "" : "none";
+    $("trimBanner").style.display = live && liveVessel && $("trimBanner").textContent ? "" : "none";
+    if (live) startLive();
   };
   $("nav").onclick = (e) => e.target.dataset.k && show(e.target.dataset.k);
 
@@ -243,14 +326,15 @@
     $("vCargo").value = vessel?.cargo || "";
     $("vTotal").value = vessel ? vessel.totalKg / 1000 : "";
     $("vTrim").value = vessel ? vessel.trimmingKg / 1000 : "";
-    $("vMax").value = vessel ? vessel.maxLoadKg / 1000 : "";
+    $("vMaxSkip").value = vessel ? vessel.maxSkipKg / 1000 : "";
+    $("vMaxCont").value = vessel ? vessel.maxContainerKg / 1000 : "";
     $("vBtn").textContent = vessel ? "Save changes" : "Start vessel";
   }
   $("vForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const msg = $("vMsg"); msg.className = "error"; msg.textContent = "";
     const data = { name: $("vName").value, cargo: $("vCargo").value, totalMt: $("vTotal").value,
-                   trimmingMt: $("vTrim").value, maxLoadMt: $("vMax").value };
+                   trimmingMt: $("vTrim").value, maxSkipMt: $("vMaxSkip").value, maxContainerMt: $("vMaxCont").value };
     try {
       if (vessel) { if (!confirm("Save changes to the vessel?")) return; await updateVessel(vessel, data); }
       else await createVessel(data);
@@ -356,6 +440,302 @@
         await deleteSkip(k.no); renderSkips();
       }
     } catch (ex) { alert(ex.message); }
+  });
+
+  // ---- Shared dialog: returns field values, or null if cancelled ----
+  function ask(title, text, fields) {
+    return new Promise((resolve) => {
+      $("dlgTitle").textContent = title;
+      $("dlgText").textContent = text || "";
+      $("dlgFields").innerHTML = fields.map(f =>
+        `<label>${esc(f.label)}</label><input id="dlg_${f.id}" type="${f.type || "text"}" ${f.required === false ? "" : "required"} autocomplete="off">`).join("");
+      const d = $("dlg");
+      d.onclose = () => {
+        if (d.returnValue !== "ok") return resolve(null);
+        const out = {}; fields.forEach(f => out[f.id] = $("dlg_" + f.id).value.trim());
+        resolve(out);
+      };
+      d.returnValue = "";
+      d.showModal();
+    });
+  }
+
+  // ---- Live data: current vessel + open trips ----
+  let liveVessel = null, openTrips = [], liveStarted = false, liveSettings = null, liveSkips = [];
+  const maxFor = (type) => type === "container"
+    ? (liveVessel.maxContainerKg ?? liveVessel.maxLoadKg ?? 0)
+    : (liveVessel.maxSkipKg ?? liveVessel.maxLoadKg ?? 0);
+  const fmtTime = (ts) => ts ? ts.toDate().toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "…";
+
+  async function startLive() {
+    if (liveStarted) return;
+    const v = await getCurrentVessel();
+    liveSettings = await getSettings();
+    drawCarrier();
+    if (!v) {
+      $("waitRows").innerHTML = $("trackRows").innerHTML = `<tr><td colspan="7" class="muted">No active vessel. Shipping or admin must start one first.</td></tr>`;
+      return;
+    }
+    liveStarted = true;
+    liveSkips = await listSkips().catch(() => []);
+    drawCarrier();
+    watchVessel(v.id, (nv) => { liveVessel = nv; drawStatus(); });
+    watchOpenTrips(v.id, (list) => { openTrips = list; drawWaiting(); drawTracking(); });
+    setInterval(drawStatus, 60000);   // keep the shift label current
+  }
+
+  function drawStatus() {
+    if (!liveVessel || !liveSettings) return;
+    const v = liveVessel, sh = currentShift(liveSettings.shifts);
+    const beforeTrim = v.totalKg - v.trimmingKg - v.loadedKg;
+    const remaining = v.totalKg - v.loadedKg;
+    $("statusBar").innerHTML = `
+      <div>Vessel<b>${esc(v.name)}</b></div>
+      <div>Cargo<b>${esc(v.cargo)}</b></div>
+      <div>Loaded / total<b>${mt(v.loadedKg)} / ${mt(v.totalKg)} MT</b></div>
+      <div>Before trimming<b>${mt(Math.max(0, beforeTrim))} MT</b></div>
+      <div>Remaining<b>${mt(remaining)} MT</b></div>
+      <div>Trips<b>${v.tripCount || 0}</b></div>
+      <div>Shift<b>${esc(sh.name)} · ${sh.date}</b></div>`;
+    const b = $("trimBanner");
+    b.className = "banner";
+    if (remaining <= 0) { b.className = "banner bad"; b.textContent = "Total quantity reached. Check with Shipping before loading more."; }
+    else if (beforeTrim <= 0) b.textContent = "Trimming stage: follow Shipping's instructions for every truck.";
+    else if (beforeTrim <= maxFor("skip")) b.textContent = `Trimming starts after about one more truck (${mt(beforeTrim)} MT left). Inform Shipping.`;
+    else b.textContent = "";
+    const onLive = ["sec-weigh", "sec-track"].some(id => $(id).classList.contains("active"));
+    $("statusBar").style.display = onLive ? "" : "none";
+    b.style.display = onLive && b.textContent ? "" : "none";
+  }
+
+  // ---- Truck In ----
+  let lookedUp = null;
+  function carrierWeight() {
+    const type = $("tCarrier").value, s = liveSettings;
+    if (type === "none") return { kg: 0, info: "" };
+    if (type === "container") return { kg: s.containerDefaultKg, info: `Container: ${s.containerDefaultKg.toLocaleString()} KG` };
+    if (s.skipMode === "default") return { kg: s.skipDefaultKg, info: `Skip (default): ${s.skipDefaultKg.toLocaleString()} KG` };
+    const no = $("tSkip").value.trim().toUpperCase();
+    if (!no) return { kg: null, info: "Enter the skip number" };
+    const k = liveSkips.find(x => x.no === no);
+    if (!k) return { kg: null, info: `Skip ${no} is not registered`, bad: true };
+    const late = skipIsOverdue(k, s.skipCheckDays);
+    return { kg: k.weightKg, skip: k, late, info: `Skip ${no}: ${k.weightKg.toLocaleString()} KG${late ? " — re-weigh is due" : ""}` };
+  }
+  function drawCarrier() {
+    if (!liveSettings) return;
+    const byNo = $("tCarrier").value === "skip" && liveSettings.skipMode === "number";
+    $("tSkipWrap").style.display = byNo ? "" : "none";
+    const c = carrierWeight();
+    $("tCarrierInfo").className = "hint" + (c.bad ? " bad" : c.late ? " warn" : "");
+    $("tCarrierInfo").textContent = c.info;
+  }
+  $("tCarrier").onchange = drawCarrier;
+  $("tSkip").oninput = drawCarrier;
+
+  $("tNo").addEventListener("change", async () => {
+    const no = cleanTruckNo($("tNo").value);
+    $("tNo").value = no; lookedUp = null;
+    const info = $("tInfo"); info.className = "hint"; info.textContent = "";
+    if (!no || !liveSettings) return;
+    const t = await getTruck(no);
+    lookedUp = t;
+    const today = operationalDay(liveSettings.shifts);
+    if (!t) { info.textContent = "New truck — enter its empty weight."; $("tEmpty").value = ""; }
+    else if (t.tareDay === today) {
+      info.textContent = `Weighed empty today: ${t.emptyKg.toLocaleString()} KG`;
+      $("tEmpty").value = t.emptyKg;
+    } else {
+      info.className = "hint warn";
+      info.textContent = `First trip today — weigh it empty. Last: ${t.emptyKg.toLocaleString()} KG`;
+      $("tEmpty").value = "";
+    }
+    drawCarrier();
+  });
+
+  $("inForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("inMsg"); msg.className = "error"; msg.textContent = "";
+    if (!liveVessel) { msg.textContent = "No active vessel."; return; }
+    const no = cleanTruckNo($("tNo").value);
+    const empty = Math.round(Number($("tEmpty").value));
+    const c = carrierWeight();
+    try {
+      if (!no) throw new Error("Enter the truck number");
+      if (!(empty > 0)) throw new Error("Enter the empty weight");
+      if (c.kg === null) throw new Error(c.info);
+      if (lookedUp?.no !== no) lookedUp = await getTruck(no);
+      const limit = liveSettings.tareDiffKg;
+      if (lookedUp && limit > 0 && Math.abs(empty - lookedUp.emptyKg) > limit &&
+          !confirm(`Empty weight changed by ${Math.abs(empty - lookedUp.emptyKg).toLocaleString()} KG from the last weight (${lookedUp.emptyKg.toLocaleString()} KG). Is it correct?`)) return;
+      if (c.late && !confirm(`Skip ${c.skip.no} is due for re-weighing. Continue anyway?`)) return;
+      $("inBtn").disabled = true;
+      await truckIn({ truckNo: no, emptyKg: empty, tareDay: operationalDay(liveSettings.shifts),
+                      carrierType: $("tCarrier").value, skipNo: c.skip?.no || "", carrierKg: c.kg }, liveVessel);
+      msg.className = "error ok"; msg.textContent = `${no} registered — Truck In.`;
+      $("tNo").value = ""; $("tEmpty").value = ""; $("tSkip").value = ""; $("tInfo").textContent = ""; lookedUp = null;
+      drawCarrier(); $("tNo").focus();
+    } catch (ex) { msg.textContent = ex.message; }
+    $("inBtn").disabled = false;
+  });
+
+  // ---- PGI ----
+  const carrierLabel = (t) => t.carrierType === "skip" ? `Skip ${t.skipNo || ""}`.trim() : t.carrierType === "container" ? "Container" : "—";
+  let pgiTrip = null;
+  function drawWaiting() {
+    const list = openTrips.filter(t => t.status === "truck_in")
+      .sort((a, b) => (a.inAt?.toMillis() || 0) - (b.inAt?.toMillis() || 0));
+    $("waitRows").innerHTML = list.length ? list.map(t => `
+      <tr>
+        <td><b>${esc(t.truckNo)}</b></td>
+        <td>${esc(carrierLabel(t))}</td>
+        <td>${(t.emptyKg + t.carrierKg).toLocaleString()}</td>
+        <td>${fmtTime(t.inAt)}</td>
+        <td class="actions">
+          <button class="btn small" data-pgi="${t.id}">PGI</button>
+          <button class="btn small light" data-edit="${t.id}">Edit tare</button>
+          <button class="btn small bad" data-del="${t.id}">Delete</button>
+        </td>
+      </tr>`).join("") : `<tr><td colspan="5" class="muted">No trucks waiting.</td></tr>`;
+    if (pgiTrip && !list.find(t => t.id === pgiTrip.id)) closePgi();
+  }
+
+  function openPgi(t) {
+    pgiTrip = t;
+    $("pgiBox").style.display = "";
+    $("pgiTitle").textContent = `PGI — ${t.truckNo}`;
+    $("pgiInfo").innerHTML = `Truck empty: ${t.emptyKg.toLocaleString()} KG<br>${esc(carrierLabel(t))}: ${t.carrierKg.toLocaleString()} KG<br>
+      Max net: <b>${mt(maxFor(t.carrierType))} MT</b>`;
+    $("pGross").value = ""; $("pgiMsg").textContent = ""; drawNet(); $("pGross").focus();
+  }
+  function closePgi() { pgiTrip = null; $("pgiBox").style.display = "none"; }
+  function drawNet() {
+    if (!pgiTrip) return;
+    const g = Number($("pGross").value);
+    const n = g ? g - pgiTrip.emptyKg - pgiTrip.carrierKg : null;
+    const over = n !== null && n > maxFor(pgiTrip.carrierType);
+    $("pNet").className = "net" + (over || (n !== null && n <= 0) ? " over" : "");
+    $("pNet").textContent = n === null ? "Net: —" : `Net: ${mt(n)} MT${over ? " — over the limit" : ""}`;
+  }
+  $("pGross").oninput = drawNet;
+  $("pgiCancel").onclick = closePgi;
+
+  $("waitRows").addEventListener("click", async (e) => {
+    const id = e.target.dataset.pgi || e.target.dataset.edit || e.target.dataset.del;
+    const t = openTrips.find(x => x.id === id);
+    if (!t) return;
+    try {
+      if (e.target.dataset.pgi) openPgi(t);
+      if (e.target.dataset.edit) {
+        const r = await ask(`Edit empty weight — ${t.truckNo}`, `Current: ${t.emptyKg.toLocaleString()} KG`,
+                            [{ id: "w", label: "New empty weight (KG)", type: "number" }]);
+        if (r) await editEmpty(t, Math.round(Number(r.w)));
+      }
+      if (e.target.dataset.del) await removeTrip(t);
+    } catch (ex) { alert(ex.message); }
+  });
+
+  async function removeTrip(t) {
+    if (t.status === "truck_in") {
+      const r = await ask(`Delete ${t.truckNo}`, "Before PGI: confirm with your own password.",
+                          [{ id: "reason", label: "Reason" }, { id: "pw", label: "Your password", type: "password" }]);
+      if (!r) return;
+      await checkOwnPassword(r.pw);
+      await deleteTrip(t, r.reason);
+      return;
+    }
+    // After PGI: admin only.
+    if (me.role === "admin") {
+      const r = await ask(`Delete ${t.truckNo} (loaded)`, `Net ${mt(t.netKg)} MT will be removed from the loaded total.`,
+                          [{ id: "reason", label: "Reason" }, { id: "pw", label: "Your password", type: "password" }]);
+      if (!r) return;
+      await checkOwnPassword(r.pw);
+      await deleteTrip(t, r.reason);
+    } else {
+      const r = await ask(`Delete ${t.truckNo} (loaded)`, "After PGI this needs an admin.",
+                          [{ id: "reason", label: "Reason" }, { id: "u", label: "Admin username" }, { id: "pw", label: "Admin password", type: "password" }]);
+      if (!r) return;
+      const ok = await checkOtherUser(r.u, r.pw, ["admin"]);
+      try { await deleteTrip(t, `${r.reason} (approved by ${ok.profile.name})`, ok.db); }
+      finally { await ok.close(); }
+    }
+  }
+
+  $("pgiBtn").onclick = async () => {
+    const msg = $("pgiMsg"); msg.className = "error"; msg.textContent = "";
+    const t = pgiTrip; if (!t) return;
+    const gross = Math.round(Number($("pGross").value));
+    try {
+      if (!(gross > 0)) throw new Error("Enter the gross weight");
+      const net = gross - t.emptyKg - t.carrierKg;
+      if (net <= 0) throw new Error("Net weight is zero or less. Check the gross weight.");
+      let override = null;
+      const max = maxFor(t.carrierType);
+      if (net > max) {
+        const r = await ask("Over the max load",
+          `Net ${mt(net)} MT is over the limit by ${mt(net - max)} MT. Send the truck back to reduce the load, or have Shipping/Admin approve.`,
+          [{ id: "u", label: "Shipping/Admin username" }, { id: "pw", label: "Password", type: "password" }, { id: "reason", label: "Reason" }]);
+        if (!r) return;
+        const ok = await checkOtherUser(r.u, r.pw, ["admin", "shipping"]);
+        await ok.close();
+        override = { name: ok.profile.name, reason: r.reason };
+      }
+      const v = liveVessel, after = v.loadedKg + net;
+      if (after > v.totalKg &&
+          !confirm(`This truck takes the vessel ${mt(after - v.totalKg)} MT over the total quantity. Continue?`)) return;
+      if (after <= v.totalKg && after > v.totalKg - v.trimmingKg && v.loadedKg <= v.totalKg - v.trimmingKg &&
+          !confirm("This truck enters the trimming quantity. Has Shipping approved?")) return;
+      $("pgiBtn").disabled = true;
+      const done = await pgi(t, gross, override);
+      closePgi();
+      if (confirm(`PGI done: ${t.truckNo}, net ${mt(done)} MT.\n\nPrint the ticket?`)) printTicket(t, gross, done);
+    } catch (ex) { msg.textContent = ex.message; }
+    $("pgiBtn").disabled = false;
+  };
+
+  function printTicket(t, gross, net) {
+    const sh = currentShift(liveSettings.shifts), now = new Date().toLocaleString("en-GB");
+    const w = window.open("", "_blank", "width=420,height=600");
+    if (!w) { alert("Allow pop-ups for this site to print tickets."); return; }
+    w.document.write(`<html><head><title>Ticket ${esc(t.truckNo)}</title>
+      <style>body{font-family:Arial;padding:16px;font-size:14px}h2{margin:0 0 4px}td{padding:4px 0}td:last-child{text-align:right;font-weight:bold}table{width:100%;border-collapse:collapse}.l{border-top:1px dashed #000}</style></head>
+      <body><h2>PGI Ticket</h2><div>${esc(liveVessel.name)} — ${esc(liveVessel.cargo)}</div><br>
+      <table>
+        <tr><td>Truck</td><td>${esc(t.truckNo)}</td></tr>
+        <tr><td>Carrier</td><td>${esc(carrierLabel(t))}</td></tr>
+        <tr class="l"><td>Gross</td><td>${gross.toLocaleString()} KG</td></tr>
+        <tr><td>Truck empty</td><td>${t.emptyKg.toLocaleString()} KG</td></tr>
+        <tr><td>Carrier weight</td><td>${t.carrierKg.toLocaleString()} KG</td></tr>
+        <tr class="l"><td>Net</td><td>${net.toLocaleString()} KG (${mt(net)} MT)</td></tr>
+        <tr class="l"><td>Date / time</td><td>${now}</td></tr>
+        <tr><td>Shift</td><td>${esc(sh.name)}</td></tr>
+        <tr><td>Weighbridge</td><td>${esc(me.name)}</td></tr>
+      </table><script>window.onload=()=>{window.print();}<\/script></body></html>`);
+    w.document.close();
+  }
+
+  // ---- Tracking (everyone) ----
+  function drawTracking() {
+    const canDelete = ["admin", "weighbridge"].includes(me.role);
+    $("trackActHead").textContent = canDelete ? "" : "";
+    const order = { loaded: 0, truck_in: 1 };
+    const list = [...openTrips].sort((a, b) => order[a.status] - order[b.status] || a.truckNo.localeCompare(b.truckNo));
+    $("trackCount").textContent = `(${list.length} trucks)`;
+    $("trackRows").innerHTML = list.length ? list.map(t => `
+      <tr>
+        <td><b>${esc(t.truckNo)}</b></td>
+        <td><span class="st ${t.status}">${STATUS[t.status]}</span></td>
+        <td>${esc(carrierLabel(t))}</td>
+        <td>${t.netKg ? mt(t.netKg) : "—"}</td>
+        <td>${esc(t.holdNo || "—")}</td>
+        <td>${fmtTime(t.pgiAt || t.inAt)}</td>
+        <td>${canDelete ? `<button class="btn small bad" data-tdel="${t.id}">Delete</button>` : ""}</td>
+      </tr>`).join("") : `<tr><td colspan="7" class="muted">No trucks in the system.</td></tr>`;
+  }
+  $("trackRows").addEventListener("click", async (e) => {
+    const t = openTrips.find(x => x.id === e.target.dataset.tdel);
+    if (!t) return;
+    try { await removeTrip(t); } catch (ex) { alert(ex.message); }
   });
 
   // ---- Own password ----

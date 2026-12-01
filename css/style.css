@@ -43,3 +43,23 @@ th { background: #f7f9fc; color: var(--muted); font-weight: 600; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .muted { color: var(--muted); }
 .mt { margin-top: 16px; }
+
+.statusbar { display: flex; gap: 22px; flex-wrap: wrap; margin-bottom: 12px; padding: 12px 16px; }
+.statusbar div { font-size: 13px; color: var(--muted); }
+.statusbar b { display: block; font-size: 17px; color: var(--ink); }
+.banner { background: #fff4e0; border: 1px solid #f3c27a; color: #8a4b00; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; font-weight: 600; }
+.banner.bad { background: #fde2e2; border-color: #f0a0a0; color: var(--bad); }
+.two { display: grid; grid-template-columns: minmax(280px, 1fr) 2fr; gap: 14px; }
+@media (max-width: 800px) { .two { grid-template-columns: 1fr; } }
+.hint { font-size: 13px; color: var(--muted); margin-top: 4px; min-height: 18px; }
+.hint.warn { color: var(--warn); } .hint.bad { color: var(--bad); }
+.pgibox { border-top: 2px solid var(--line); margin-top: 14px; padding-top: 12px; }
+.pgibox h3 { margin: 0 0 8px; }
+.kv { font-size: 14px; color: var(--muted); line-height: 1.7; }
+.net { font-size: 22px; font-weight: 700; margin-top: 10px; }
+.net.over { color: var(--bad); }
+.st { padding: 2px 9px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+.st.truck_in { background: #e3edf9; color: #0b5cad; }
+.st.loaded { background: #e2f4e9; color: var(--ok); }
+dialog { border: 1px solid var(--line); border-radius: 10px; padding: 20px; width: min(380px, 92vw); }
+dialog h3 { margin: 0 0 6px; }

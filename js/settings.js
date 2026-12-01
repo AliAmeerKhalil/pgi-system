@@ -41,7 +41,11 @@ export async function getCurrentVessel() {
   const cur = await getDoc(doc(db, "settings", "current"));
   if (!cur.exists() || !cur.data().vesselId) return null;
   const v = await getDoc(doc(db, "vessels", cur.data().vesselId));
-  return v.exists() ? { id: v.id, ...v.data() } : null;
+  if (!v.exists()) return null;
+  const d = v.data();
+  // Vessels made before v0.3.0 had one shared limit.
+  return { id: v.id, loadedKg: 0, tripCount: 0, ...d,
+           maxSkipKg: d.maxSkipKg ?? d.maxLoadKg ?? 0, maxContainerKg: d.maxContainerKg ?? d.maxLoadKg ?? 0 };
 }
 
 function vesselFields(v) {
@@ -55,17 +59,18 @@ function vesselFields(v) {
   if (!v.cargo.trim()) throw new Error("Enter the cargo name");
   const totalKg = mt(v.totalMt, "Total quantity");
   const trimmingKg = mt(v.trimmingMt, "Trimming quantity", false);
-  const maxLoadKg = mt(v.maxLoadMt, "Max load per trip");
+  const maxSkipKg = mt(v.maxSkipMt, "Max net per skip");
+  const maxContainerKg = mt(v.maxContainerMt, "Max net per container");
   if (totalKg === 0) throw new Error("Total quantity must be more than 0");
   if (trimmingKg >= totalKg) throw new Error("Trimming must be less than the total");
-  if (maxLoadKg === 0) throw new Error("Max load per trip must be more than 0");
-  return { name: v.name.trim(), cargo: v.cargo.trim(), totalKg, trimmingKg, maxLoadKg };
+  if (maxSkipKg === 0 || maxContainerKg === 0) throw new Error("Max net per trip must be more than 0");
+  return { name: v.name.trim(), cargo: v.cargo.trim(), totalKg, trimmingKg, maxSkipKg, maxContainerKg };
 }
 
 export async function createVessel(v) {
   const open = await getDocs(query(collection(db, "vessels"), where("status", "==", "active")));
   if (!open.empty) throw new Error(`Vessel "${open.docs[0].data().name}" is still active. Close it first (comes in a later step).`);
-  const data = { ...vesselFields(v), status: "active", createdAt: serverTimestamp() };
+  const data = { ...vesselFields(v), status: "active", loadedKg: 0, tripCount: 0, createdAt: serverTimestamp() };
   const ref = await addDoc(collection(db, "vessels"), data);
   await setDoc(doc(db, "settings", "current"), { vesselId: ref.id });
   await logAction("create vessel", data.name);

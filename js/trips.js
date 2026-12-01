@@ -1,0 +1,158 @@
+// Trucks and trips: Truck In, PGI, delete, edit empty weight. Weights in KG.
+import { db, auth, firebaseConfig, EMAIL_DOMAIN } from "./firebase.js";
+import { logAction, cleanUsername } from "./session.js";
+import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword, EmailAuthProvider, reauthenticateWithCredential }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFirestore, doc, getDoc, collection, query, where, onSnapshot, runTransaction, serverTimestamp }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+export const STATUS = { truck_in: "Truck In", loaded: "Loaded", discharged: "Discharged" };
+
+// ---- Shifts and the operational day (uses this PC's clock) ----
+const toMin = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+export function currentShift(shifts, d = new Date()) {
+  const s = [...shifts].sort((a, b) => a.start.localeCompare(b.start));
+  const now = d.getHours() * 60 + d.getMinutes();
+  let i = s.length - 1;
+  for (let k = 0; k < s.length; k++) if (toMin(s[k].start) <= now) i = k;
+  const date = new Date(d);
+  if (now < toMin(s[i].start)) date.setDate(date.getDate() - 1);   // shift started yesterday
+  return { name: s[i].name, date: ymd(date) };
+}
+
+// The operational day starts with the first shift of the day (06:00 by default).
+export function operationalDay(shifts, d = new Date()) {
+  const first = [...shifts].sort((a, b) => a.start.localeCompare(b.start))[0].start;
+  const x = new Date(d);
+  if (x.getHours() * 60 + x.getMinutes() < toMin(first)) x.setDate(x.getDate() - 1);
+  return ymd(x);
+}
+
+export function cleanTruckNo(no) {
+  return String(no || "").trim().toUpperCase().replace(/\s+/g, "");
+}
+
+export async function getTruck(no) {
+  const snap = await getDoc(doc(db, "trucks", cleanTruckNo(no)));
+  return snap.exists() ? { no: snap.id, ...snap.data() } : null;
+}
+
+// ---- Truck In ----
+export async function truckIn({ truckNo, emptyKg, tareDay, carrierType, skipNo, carrierKg }, vessel) {
+  const me = window.__profile;
+  truckNo = cleanTruckNo(truckNo);
+  if (!/^[A-Z0-9-]{1,12}$/.test(truckNo)) throw new Error("Truck number: letters, numbers or - only");
+  if (!(emptyKg > 0 && emptyKg < 60000)) throw new Error("Empty weight must be between 1 and 60,000 KG");
+
+  const truckRef = doc(db, "trucks", truckNo);
+  const tripRef = doc(collection(db, "trips"));
+  await runTransaction(db, async (tx) => {
+    const truck = await tx.get(truckRef);
+    if (truck.exists() && truck.data().openTripId) {
+      const open = await tx.get(doc(db, "trips", truck.data().openTripId));
+      if (open.exists()) throw new Error(`Truck ${truckNo} is already in the system (${STATUS[open.data().status]}).`);
+    }
+    tx.set(tripRef, {
+      vesselId: vessel.id, truckNo, emptyKg, carrierType, skipNo: skipNo || "", carrierKg,
+      status: "truck_in", inAt: serverTimestamp(), inBy: auth.currentUser.uid, inByName: me.name
+    });
+    tx.set(truckRef, { emptyKg, tareDay, openTripId: tripRef.id, updatedAt: serverTimestamp() }, { merge: true });
+  });
+  await logAction("truck in", `${truckNo} | empty ${emptyKg} kg | ${carrierType}${skipNo ? " " + skipNo : ""}`);
+}
+
+// ---- PGI ----
+export async function pgi(trip, grossKg, override = null) {
+  const me = window.__profile;
+  const tripRef = doc(db, "trips", trip.id);
+  const vesselRef = doc(db, "vessels", trip.vesselId);
+  let net = 0;
+  await runTransaction(db, async (tx) => {
+    const t = await tx.get(tripRef);
+    const v = await tx.get(vesselRef);
+    if (!t.exists() || t.data().status !== "truck_in") throw new Error("This truck is no longer waiting for PGI. Refresh.");
+    const d = t.data();
+    net = grossKg - d.emptyKg - d.carrierKg;
+    if (net <= 0) throw new Error("Net weight is zero or less. Check the gross weight.");
+    tx.update(tripRef, {
+      grossKg, netKg: net, status: "loaded",
+      pgiAt: serverTimestamp(), pgiBy: auth.currentUser.uid, pgiByName: me.name,
+      ...(override ? { overrideBy: override.name, overrideReason: override.reason } : {})
+    });
+    tx.update(vesselRef, { loadedKg: (v.data().loadedKg || 0) + net, tripCount: (v.data().tripCount || 0) + 1 });
+  });
+  await logAction("PGI", `${trip.truckNo} | gross ${grossKg} | net ${net} kg` +
+    (override ? ` | over limit, approved by ${override.name}: ${override.reason}` : ""));
+  return net;
+}
+
+// ---- Delete (before PGI: own password; after PGI: admin) ----
+export async function deleteTrip(trip, reason, database = db) {
+  const tripRef = doc(database, "trips", trip.id);
+  const truckRef = doc(database, "trucks", trip.truckNo);
+  const vesselRef = doc(database, "vessels", trip.vesselId);
+  await runTransaction(database, async (tx) => {
+    const t = await tx.get(tripRef);
+    const truck = await tx.get(truckRef);
+    const v = await tx.get(vesselRef);
+    if (!t.exists()) throw new Error("Already deleted. Refresh.");
+    const d = t.data();
+    if (d.status === "loaded") {
+      tx.update(vesselRef, { loadedKg: (v.data().loadedKg || 0) - d.netKg, tripCount: Math.max(0, (v.data().tripCount || 0) - 1) });
+    }
+    if (truck.exists() && truck.data().openTripId === trip.id) tx.update(truckRef, { openTripId: "" });
+    tx.delete(tripRef);
+  });
+  await logAction("delete trip", `${trip.truckNo} (${STATUS[trip.status]}${trip.netKg ? ", net " + trip.netKg + " kg" : ""}) | reason: ${reason}`);
+}
+
+export async function editEmpty(trip, emptyKg) {
+  if (!(emptyKg > 0 && emptyKg < 60000)) throw new Error("Empty weight must be between 1 and 60,000 KG");
+  await runTransaction(db, async (tx) => {
+    const t = await tx.get(doc(db, "trips", trip.id));
+    if (!t.exists() || t.data().status !== "truck_in") throw new Error("Only trucks waiting for PGI can be edited.");
+    tx.update(doc(db, "trips", trip.id), { emptyKg });
+    tx.update(doc(db, "trucks", trip.truckNo), { emptyKg });
+  });
+  await logAction("edit empty weight", `${trip.truckNo}: ${trip.emptyKg} → ${emptyKg} kg`);
+}
+
+// ---- Password checks ----
+export async function checkOwnPassword(password) {
+  const cred = EmailAuthProvider.credential(auth.currentUser.email, password);
+  await reauthenticateWithCredential(auth.currentUser, cred).catch(() => { throw new Error("Wrong password"); });
+}
+
+// Signs another user in on a side connection to confirm their password and level.
+// Returns { profile, db, close } so the caller can act with that user's rights.
+export async function checkOtherUser(username, password, roles) {
+  username = cleanUsername(username);
+  const map = await getDoc(doc(db, "usernames", username));
+  const email = map.exists() ? map.data().email : `${username}@${EMAIL_DOMAIN}`;
+  const tmp = initializeApp(firebaseConfig, "check-" + Date.now());
+  const close = () => deleteApp(tmp);
+  try {
+    const cred = await signInWithEmailAndPassword(getAuth(tmp), email, password);
+    const tdb = getFirestore(tmp);
+    const p = await getDoc(doc(tdb, "users", cred.user.uid));
+    if (!p.exists() || p.data().active !== true || !roles.includes(p.data().role)) throw new Error("not-allowed");
+    return { profile: p.data(), db: tdb, close };
+  } catch (e) {
+    await close();
+    throw new Error(e.message === "not-allowed" ? "This user is not allowed to approve this" : "Wrong username or password");
+  }
+}
+
+// ---- Live lists (only open trips of the current vessel are read) ----
+export function watchOpenTrips(vesselId, cb) {
+  const q = query(collection(db, "trips"), where("vesselId", "==", vesselId), where("status", "in", ["truck_in", "loaded"]));
+  return onSnapshot(q, (snap) => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+    (err) => console.error(err));
+}
+
+export function watchVessel(vesselId, cb) {
+  return onSnapshot(doc(db, "vessels", vesselId), (s) => s.exists() && cb({ id: s.id, ...s.data() }));
+}
