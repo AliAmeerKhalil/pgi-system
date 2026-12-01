@@ -41,7 +41,7 @@ export async function getTruck(no) {
 }
 
 // ---- Truck In ----
-export async function truckIn({ truckNo, emptyKg, tareDay, carrierType, skipNo, carrierKg }, vessel) {
+export async function truckIn({ truckNo, emptyKg, tareDay }, vessel) {
   const me = window.__profile;
   truckNo = cleanTruckNo(truckNo);
   if (!/^[A-Z0-9-]{1,12}$/.test(truckNo)) throw new Error("Truck number: letters, numbers or - only");
@@ -56,16 +56,17 @@ export async function truckIn({ truckNo, emptyKg, tareDay, carrierType, skipNo, 
       if (open.exists()) throw new Error(`Truck ${truckNo} is already in the system (${STATUS[open.data().status]}).`);
     }
     tx.set(tripRef, {
-      vesselId: vessel.id, truckNo, emptyKg, carrierType, skipNo: skipNo || "", carrierKg,
+      vesselId: vessel.id, truckNo, emptyKg, carrierType: "", skipNo: "", carrierKg: 0,
       status: "truck_in", inAt: serverTimestamp(), inBy: auth.currentUser.uid, inByName: me.name
     });
     tx.set(truckRef, { emptyKg, tareDay, openTripId: tripRef.id, updatedAt: serverTimestamp() }, { merge: true });
   });
-  await logAction("truck in", `${truckNo} | empty ${emptyKg} kg | ${carrierType}${skipNo ? " " + skipNo : ""}`);
+  await logAction("truck in", `${truckNo} | empty ${emptyKg} kg`);
 }
 
 // ---- PGI ----
-export async function pgi(trip, grossKg, override = null) {
+// payload = { carrierType: "skip" | "container" | "none", skipNo, carrierKg }
+export async function pgi(trip, grossKg, payload, override = null) {
   const me = window.__profile;
   const tripRef = doc(db, "trips", trip.id);
   const vesselRef = doc(db, "vessels", trip.vesselId);
@@ -75,16 +76,17 @@ export async function pgi(trip, grossKg, override = null) {
     const v = await tx.get(vesselRef);
     if (!t.exists() || t.data().status !== "truck_in") throw new Error("This truck is no longer waiting for PGI. Refresh.");
     const d = t.data();
-    net = grossKg - d.emptyKg - d.carrierKg;
+    net = grossKg - d.emptyKg - payload.carrierKg;
     if (net <= 0) throw new Error("Net weight is zero or less. Check the gross weight.");
     tx.update(tripRef, {
       grossKg, netKg: net, status: "loaded",
+      carrierType: payload.carrierType, skipNo: payload.skipNo || "", carrierKg: payload.carrierKg,
       pgiAt: serverTimestamp(), pgiBy: auth.currentUser.uid, pgiByName: me.name,
       ...(override ? { overrideBy: override.name, overrideReason: override.reason } : {})
     });
     tx.update(vesselRef, { loadedKg: (v.data().loadedKg || 0) + net, tripCount: (v.data().tripCount || 0) + 1 });
   });
-  await logAction("PGI", `${trip.truckNo} | gross ${grossKg} | net ${net} kg` +
+  await logAction("PGI", `${trip.truckNo} | ${payload.carrierType}${payload.skipNo ? " " + payload.skipNo : ""} ${payload.carrierKg} kg | gross ${grossKg} | net ${net} kg` +
     (override ? ` | over limit, approved by ${override.name}: ${override.reason}` : ""));
   return net;
 }

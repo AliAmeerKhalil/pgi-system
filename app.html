@@ -41,14 +41,6 @@
           <div class="hint" id="tInfo"></div>
           <label>Empty weight (<span class="u"></span>)</label>
           <input id="tEmpty" type="number" min="0" step="any">
-          <label>Carrier</label>
-          <select id="tCarrier">
-            <option value="skip">Skip</option>
-            <option value="container">Container</option>
-            <option value="none">No carrier</option>
-          </select>
-          <div id="tSkipWrap"><label>Skip number</label><input id="tSkip" autocomplete="off"></div>
-          <div class="hint" id="tCarrierInfo"></div>
           <button class="btn full" id="inBtn">Register Truck In</button>
           <div class="error" id="inMsg"></div>
         </form>
@@ -57,12 +49,20 @@
       <div class="card">
         <h2>PGI — trucks waiting</h2>
         <table>
-          <thead><tr><th>Truck</th><th>Carrier</th><th>Tare (<span class="u"></span>)</th><th>In</th><th></th></tr></thead>
+          <thead><tr><th>Truck</th><th>Empty (<span class="u"></span>)</th><th>In</th><th></th></tr></thead>
           <tbody id="waitRows"></tbody>
         </table>
         <div id="pgiBox" class="pgibox" style="display:none">
           <h3 id="pgiTitle"></h3>
           <div class="kv" id="pgiInfo"></div>
+          <label>Payload</label>
+          <select id="tCarrier">
+            <option value="skip">Skip</option>
+            <option value="container">Container</option>
+            <option value="none">None</option>
+          </select>
+          <div id="tSkipWrap"><label>Skip number</label><input id="tSkip" autocomplete="off"></div>
+          <div class="hint" id="tCarrierInfo"></div>
           <label>Gross weight from the scale (<span class="u"></span>)</label>
           <input id="pGross" type="number" min="0" step="any">
           <div class="net" id="pNet">Net: —</div>
@@ -84,7 +84,7 @@
         <span><i style="background:#7b2cbf"></i>On hold</span><span><i style="background:#d97706"></i>Over limit (approved)</span>
         <span><i style="background:#c62828"></i>Waiting over 1 hour</span></div>
       <table>
-        <thead><tr><th>Truck</th><th>Status</th><th>Carrier</th><th>Net (<span class="u"></span>)</th><th>Ship hold</th><th>Last update</th><th id="trackActHead"></th></tr></thead>
+        <thead><tr><th>Truck</th><th>Status</th><th>Payload</th><th>Net (<span class="u"></span>)</th><th>Ship hold</th><th>Last update</th><th id="trackActHead"></th></tr></thead>
         <tbody id="trackRows"></tbody>
       </table>
     </div>
@@ -551,6 +551,7 @@
     const c = carrierWeight();
     $("tCarrierInfo").className = "hint" + (c.bad ? " bad" : c.late ? " warn" : "");
     $("tCarrierInfo").textContent = c.info;
+    drawNet();
   }
   $("tCarrier").onchange = drawCarrier;
   $("tSkip").oninput = drawCarrier;
@@ -581,22 +582,18 @@
     if (!liveVessel) { msg.textContent = "No active vessel."; return; }
     const no = cleanTruckNo($("tNo").value);
     const empty = toKg($("tEmpty").value);
-    const c = carrierWeight();
     try {
       if (!no) throw new Error("Enter the truck number");
       if (!(empty > 0)) throw new Error("Enter the empty weight");
-      if (c.kg === null) throw new Error(c.info);
       if (lookedUp?.no !== no) lookedUp = await getTruck(no);
       const limit = liveSettings.tareDiffKg;
       if (lookedUp && limit > 0 && Math.abs(empty - lookedUp.emptyKg) > limit &&
           !confirm(`Empty weight changed by ${w(Math.abs(empty - lookedUp.emptyKg))} from the last weight (${w(lookedUp.emptyKg)}). Is it correct?`)) return;
-      if (c.late && !confirm(`Skip ${c.skip.no} is due for re-weighing. Continue anyway?`)) return;
       $("inBtn").disabled = true;
-      await truckIn({ truckNo: no, emptyKg: empty, tareDay: operationalDay(liveSettings.shifts),
-                      carrierType: $("tCarrier").value, skipNo: c.skip?.no || "", carrierKg: c.kg }, liveVessel);
+      await truckIn({ truckNo: no, emptyKg: empty, tareDay: operationalDay(liveSettings.shifts) }, liveVessel);
       msg.className = "error ok"; msg.textContent = `${no} registered — Truck In.`;
-      $("tNo").value = ""; $("tEmpty").value = ""; $("tSkip").value = ""; $("tInfo").textContent = ""; lookedUp = null;
-      drawCarrier(); $("tNo").focus();
+      $("tNo").value = ""; $("tEmpty").value = ""; $("tInfo").textContent = ""; lookedUp = null;
+      $("tNo").focus();
     } catch (ex) { msg.textContent = ex.message; }
     $("inBtn").disabled = false;
   });
@@ -611,15 +608,14 @@
     $("waitRows").innerHTML = list.length ? list.map(t => `
       <tr class="r-truck_in ${t.inAt && nowMs - t.inAt.toMillis() > 3600000 ? "r-late" : ""}">
         <td><b>${esc(t.truckNo)}</b></td>
-        <td>${esc(carrierLabel(t))}</td>
-        <td>${wn(t.emptyKg + t.carrierKg)}</td>
+        <td>${wn(t.emptyKg)}</td>
         <td>${fmtTime(t.inAt)}</td>
         <td class="actions">
           <button class="btn small" data-pgi="${t.id}">PGI</button>
           <button class="btn small light" data-edit="${t.id}">Edit tare</button>
           <button class="btn small bad" data-del="${t.id}">Delete</button>
         </td>
-      </tr>`).join("") : `<tr><td colspan="5" class="muted">No trucks waiting.</td></tr>`;
+      </tr>`).join("") : `<tr><td colspan="4" class="muted">No trucks waiting.</td></tr>`;
     if (pgiTrip && !list.find(t => t.id === pgiTrip.id)) closePgi();
   }
 
@@ -627,18 +623,23 @@
     pgiTrip = t;
     $("pgiBox").style.display = "";
     $("pgiTitle").textContent = `PGI — ${t.truckNo}`;
-    $("pgiInfo").innerHTML = `Truck empty: ${w(t.emptyKg)}<br>${esc(carrierLabel(t))}: ${w(t.carrierKg)}<br>
-      Max net: <b>${w(maxFor(t.carrierType))}</b>`;
-    $("pGross").value = ""; $("pgiMsg").textContent = ""; drawNet(); $("pGross").focus();
+    $("pgiInfo").innerHTML = `Truck empty: ${w(t.emptyKg)}`;
+    $("tSkip").value = ""; $("pGross").value = ""; $("pgiMsg").textContent = "";
+    drawCarrier();
+    ($("tSkipWrap").style.display === "none" ? $("pGross") : $("tSkip")).focus();
   }
   function closePgi() { pgiTrip = null; $("pgiBox").style.display = "none"; }
   function drawNet() {
     if (!pgiTrip) return;
+    const c = carrierWeight(), type = $("tCarrier").value;
     const g = $("pGross").value ? toKg($("pGross").value) : 0;
-    const n = g ? g - pgiTrip.emptyKg - pgiTrip.carrierKg : null;
-    const over = n !== null && n > maxFor(pgiTrip.carrierType);
+    const n = g && c.kg !== null ? g - pgiTrip.emptyKg - c.kg : null;
+    const max = maxFor(type);
+    const over = n !== null && n > max;
     $("pNet").className = "net" + (over || (n !== null && n <= 0) ? " over" : "");
-    $("pNet").textContent = n === null ? "Net: —" : `Net: ${w(n)}${over ? " — over the limit" : ""}`;
+    $("pNet").textContent = (n === null ? "Net: —" : `Net: ${w(n)}${over ? " — over the limit" : ""}`);
+    $("pgiInfo").innerHTML = `Truck empty: ${w(pgiTrip.emptyKg)}` +
+      (c.kg ? `<br>Payload: ${w(c.kg)}` : "") + `<br>Max net: <b>${w(max)}</b>`;
   }
   $("pGross").oninput = drawNet;
   $("pgiCancel").onclick = closePgi;
@@ -689,11 +690,14 @@
     const t = pgiTrip; if (!t) return;
     const gross = toKg($("pGross").value);
     try {
+      const c = carrierWeight(), type = $("tCarrier").value;
+      if (c.kg === null) throw new Error(c.info);
       if (!(gross > 0)) throw new Error("Enter the gross weight");
-      const net = gross - t.emptyKg - t.carrierKg;
+      const net = gross - t.emptyKg - c.kg;
       if (net <= 0) throw new Error("Net weight is zero or less. Check the gross weight.");
       let override = null;
-      const max = maxFor(t.carrierType);
+      if (c.late && !confirm(`Skip ${c.skip.no} is due for re-weighing. Continue anyway?`)) return;
+      const max = maxFor(type);
       if (net > max) {
         const r = await ask("Over the max load",
           `Net ${w(net)} is over the limit by ${w(net - max)}. Send the truck back to reduce the load, or have Shipping/Admin approve.`,
@@ -708,11 +712,13 @@
           !confirm(`This truck takes the vessel ${w(after - v.totalKg)} over the total quantity. Continue?`)) return;
       if (after <= v.totalKg && after > v.totalKg - v.trimmingKg && v.loadedKg <= v.totalKg - v.trimmingKg &&
           !confirm("This truck enters the trimming quantity. Has Shipping approved?")) return;
-      if (!confirm(`Confirm Digital PGI\n\nTruck: ${t.truckNo}\nGross: ${w(gross)}\nNet: ${w(net)}`)) return;
+      const payload = { carrierType: type, skipNo: c.skip?.no || "", carrierKg: c.kg };
+      const label = carrierLabel(payload);
+      if (!confirm(`Confirm Digital PGI\n\nTruck: ${t.truckNo}\nPayload: ${label}${c.kg ? " (" + w(c.kg) + ")" : ""}\nGross: ${w(gross)}\nNet: ${w(net)}`)) return;
       $("pgiBtn").disabled = true;
-      const done = await pgi(t, gross, override);
+      const done = await pgi(t, gross, payload, override);
       closePgi();
-      if (confirm(`PGI done: ${t.truckNo}, net ${w(done)}.\n\nPrint the ticket?`)) printTicket(t, gross, done);
+      if (confirm(`PGI done: ${t.truckNo}, net ${w(done)}.\n\nPrint the ticket?`)) printTicket({ ...t, ...payload }, gross, done);
     } catch (ex) { msg.textContent = ex.message; }
     $("pgiBtn").disabled = false;
   };
@@ -726,10 +732,10 @@
       <body><h2>PGI Ticket</h2><div>${esc(liveVessel.name)} — ${esc(liveVessel.cargo)}</div><br>
       <table>
         <tr><td>Truck</td><td>${esc(t.truckNo)}</td></tr>
-        <tr><td>Carrier</td><td>${esc(carrierLabel(t))}</td></tr>
+        <tr><td>Skip / container</td><td>${esc(carrierLabel(t))}</td></tr>
         <tr class="l"><td>Gross</td><td>${gross.toLocaleString()} KG</td></tr>
         <tr><td>Truck empty</td><td>${t.emptyKg.toLocaleString()} KG</td></tr>
-        <tr><td>Carrier weight</td><td>${t.carrierKg.toLocaleString()} KG</td></tr>
+        <tr><td>Skip / container weight</td><td>${t.carrierKg.toLocaleString()} KG</td></tr>
         <tr class="l"><td>Net</td><td>${net.toLocaleString()} KG (${mt(net)} MT)</td></tr>
         <tr class="l"><td>Date / time</td><td>${now}</td></tr>
         <tr><td>Shift</td><td>${esc(sh.name)}</td></tr>
