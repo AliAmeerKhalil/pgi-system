@@ -17,10 +17,13 @@
     <input id="password" type="password" autocomplete="current-password">
     <button class="btn full" id="loginBtn">Sign in</button>
     <div class="error" id="err"></div>
+    <p class="muted" id="ver" style="margin:8px 0 0;font-size:12px;text-align:center"></p>
   </form>
 </div>
 <script type="module">
   import { login } from "./js/session.js";
+  import { APP_VERSION } from "./js/version.js";
+  document.getElementById("ver").textContent = APP_VERSION;
   const form = document.getElementById("loginForm");
   const err = document.getElementById("err");
   const btn = document.getElementById("loginBtn");

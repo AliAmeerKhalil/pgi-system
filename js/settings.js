@@ -1,0 +1,110 @@
+// Settings, vessels and skips. Weights are stored in KG; vessel figures are entered in MT.
+import { db } from "./firebase.js";
+import { logAction } from "./session.js";
+import { doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, collection, getDocs, query, where, serverTimestamp }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+export const DEFAULT_SETTINGS = {
+  shifts: [{ name: "Day shift", start: "06:00" }, { name: "Night shift", start: "18:00" }],
+  tareDiffKg: 200,          // warn if today's empty weight differs from the saved one by more than this
+  skipMode: "number",       // "number" = each skip has its own weight, "default" = one weight for all
+  skipDefaultKg: 0,
+  skipCheckDays: 7,         // skip turns red when not re-weighed for this many days
+  containerDefaultKg: 2500,
+  idleMinutes: 30
+};
+
+export async function getSettings() {
+  const snap = await getDoc(doc(db, "settings", "general"));
+  return { ...DEFAULT_SETTINGS, ...(snap.exists() ? snap.data() : {}) };
+}
+
+export async function saveSettings(s) {
+  const shifts = (s.shifts || []).filter(x => x.name.trim());
+  if (!shifts.length) throw new Error("Add at least one shift");
+  for (const x of shifts) if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(x.start)) throw new Error(`Bad start time for ${x.name}`);
+  const starts = shifts.map(x => x.start);
+  if (new Set(starts).size !== starts.length) throw new Error("Two shifts have the same start time");
+  shifts.sort((a, b) => a.start.localeCompare(b.start));
+  const clean = { ...s, shifts, updatedAt: serverTimestamp() };
+  await setDoc(doc(db, "settings", "general"), clean);
+  await logAction("change settings");
+}
+
+// A shift runs from its start time until the next shift's start.
+export function shiftEnd(shifts, i) {
+  return shifts[(i + 1) % shifts.length].start;
+}
+
+// ---- Vessels ----
+export async function getCurrentVessel() {
+  const cur = await getDoc(doc(db, "settings", "current"));
+  if (!cur.exists() || !cur.data().vesselId) return null;
+  const v = await getDoc(doc(db, "vessels", cur.data().vesselId));
+  return v.exists() ? { id: v.id, ...v.data() } : null;
+}
+
+function vesselFields(v) {
+  const mt = (x, label, required = true) => {
+    const n = Number(x);
+    if (x === "" || x === null || x === undefined) { if (required) throw new Error(`Enter ${label}`); return 0; }
+    if (!isFinite(n) || n < 0) throw new Error(`${label} must be a positive number`);
+    return Math.round(n * 1000);
+  };
+  if (!v.name.trim()) throw new Error("Enter the vessel name");
+  if (!v.cargo.trim()) throw new Error("Enter the cargo name");
+  const totalKg = mt(v.totalMt, "Total quantity");
+  const trimmingKg = mt(v.trimmingMt, "Trimming quantity", false);
+  const maxLoadKg = mt(v.maxLoadMt, "Max load per trip");
+  if (totalKg === 0) throw new Error("Total quantity must be more than 0");
+  if (trimmingKg >= totalKg) throw new Error("Trimming must be less than the total");
+  if (maxLoadKg === 0) throw new Error("Max load per trip must be more than 0");
+  return { name: v.name.trim(), cargo: v.cargo.trim(), totalKg, trimmingKg, maxLoadKg };
+}
+
+export async function createVessel(v) {
+  const open = await getDocs(query(collection(db, "vessels"), where("status", "==", "active")));
+  if (!open.empty) throw new Error(`Vessel "${open.docs[0].data().name}" is still active. Close it first (comes in a later step).`);
+  const data = { ...vesselFields(v), status: "active", createdAt: serverTimestamp() };
+  const ref = await addDoc(collection(db, "vessels"), data);
+  await setDoc(doc(db, "settings", "current"), { vesselId: ref.id });
+  await logAction("create vessel", data.name);
+}
+
+export async function updateVessel(vessel, v) {
+  const data = vesselFields(v);
+  const changes = Object.keys(data).filter(k => data[k] !== vessel[k]).map(k => `${k}: ${vessel[k]} → ${data[k]}`);
+  if (!changes.length) return;
+  await updateDoc(doc(db, "vessels", vessel.id), data);
+  await logAction("edit vessel", `${vessel.name} | ${changes.join(", ")}`);
+}
+
+// ---- Skips ----
+export async function listSkips() {
+  const snap = await getDocs(collection(db, "skips"));
+  return snap.docs.map(d => ({ no: d.id, ...d.data() }))
+    .sort((a, b) => a.no.localeCompare(b.no, undefined, { numeric: true }));
+}
+
+export async function saveSkip(no, weightKg, isNew) {
+  no = String(no).trim().toUpperCase();
+  if (!/^[A-Z0-9-]{1,10}$/.test(no)) throw new Error("Skip number: letters, numbers or - only");
+  const w = Number(weightKg);
+  if (!isFinite(w) || w <= 0 || w > 20000) throw new Error("Skip weight must be between 1 and 20,000 KG");
+  const ref = doc(db, "skips", no);
+  const old = await getDoc(ref);
+  if (isNew && old.exists()) throw new Error(`Skip ${no} already exists`);
+  await setDoc(ref, { weightKg: Math.round(w), lastWeighedAt: serverTimestamp() });
+  await logAction(isNew ? "add skip" : "re-weigh skip",
+    isNew ? `${no}: ${Math.round(w)} kg` : `${no}: ${old.data()?.weightKg} → ${Math.round(w)} kg`);
+}
+
+export async function deleteSkip(no) {
+  await deleteDoc(doc(db, "skips", no));
+  await logAction("delete skip", no);
+}
+
+export function skipIsOverdue(skip, days) {
+  if (!skip.lastWeighedAt || !days) return false;
+  return Date.now() - skip.lastWeighedAt.toDate().getTime() > days * 86400000;
+}

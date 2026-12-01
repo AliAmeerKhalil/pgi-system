@@ -8,7 +8,7 @@
 </head>
 <body>
 <header>
-  <span class="title">PGI System</span>
+  <span class="title">PGI System <small id="ver" style="font-weight:400;color:#9fb3cc;font-size:12px"></small></span>
   <nav id="nav"></nav>
   <span class="who" id="who"></span>
   <button class="btn small light" id="logoutBtn">Sign out</button>
@@ -20,7 +20,61 @@
     <div class="card">
       <h2>Welcome</h2>
       <p class="muted">Signed in as <b id="homeName"></b> — level <b id="homeRole"></b>.</p>
+      <p id="homeVessel"></p>
       <p class="muted">Truck tracking and the weighbridge screens arrive in the next steps.</p>
+    </div>
+  </section>
+
+  <!-- Shipping + Admin: vessel -->
+  <section class="section" id="sec-vessel">
+    <div class="card">
+      <h2 id="vTitle">Vessel</h2>
+      <p class="muted" id="vHint"></p>
+      <form class="grid" id="vForm">
+        <div><label>Vessel name</label><input id="vName"></div>
+        <div><label>Cargo name</label><input id="vCargo"></div>
+        <div><label>Total quantity (MT)</label><input id="vTotal" type="number" step="0.001" min="0"></div>
+        <div><label>Trimming quantity (MT)</label><input id="vTrim" type="number" step="0.001" min="0"></div>
+        <div><label>Max load per trip (MT)</label><input id="vMax" type="number" step="0.001" min="0"></div>
+        <div><button class="btn" id="vBtn">Save</button></div>
+      </form>
+      <div class="error" id="vMsg"></div>
+    </div>
+  </section>
+
+  <!-- Admin: settings -->
+  <section class="section" id="sec-settings">
+    <div class="card">
+      <h2>Shifts</h2>
+      <p class="muted">Each shift runs from its start time until the next shift starts. A shift's date is the date it started.</p>
+      <table><thead><tr><th>Name</th><th>Start</th><th>Ends</th><th></th></tr></thead><tbody id="shiftRows"></tbody></table>
+      <button class="btn small light mt" id="addShift">+ Add shift</button>
+    </div>
+
+    <div class="card mt">
+      <h2>Weighing rules</h2>
+      <div class="grid">
+        <div><label>Empty-weight change warning (KG)</label><input id="sTare" type="number" min="0"></div>
+        <div><label>Skip weight mode</label>
+          <select id="sSkipMode"><option value="number">By skip number</option><option value="default">One default weight</option></select></div>
+        <div id="sSkipDefWrap"><label>Default skip weight (KG)</label><input id="sSkipDef" type="number" min="0"></div>
+        <div><label>Re-weigh skips every (days)</label><input id="sSkipDays" type="number" min="0"></div>
+        <div><label>Container weight (KG)</label><input id="sCont" type="number" min="0"></div>
+        <div><label>Auto sign-out after idle (minutes)</label><input id="sIdle" type="number" min="5"></div>
+      </div>
+      <button class="btn mt" id="saveSettings">Save settings</button>
+      <div class="error" id="sMsg"></div>
+    </div>
+
+    <div class="card mt" id="skipCard">
+      <h2>Skips</h2>
+      <form class="grid" id="skipForm">
+        <div><label>Skip number</label><input id="kNo"></div>
+        <div><label>Empty weight (KG)</label><input id="kW" type="number" min="0"></div>
+        <div><button class="btn">Add skip</button></div>
+      </form>
+      <div class="error" id="kMsg"></div>
+      <table class="mt"><thead><tr><th>Skip</th><th>Weight (KG)</th><th>Last weighed</th><th>Actions</th></tr></thead><tbody id="skipRows"></tbody></table>
     </div>
   </section>
 
@@ -70,8 +124,12 @@
 
 <script type="module">
   import { auth } from "./js/firebase.js";
+  import { APP_VERSION } from "./js/version.js";
+  document.getElementById("ver").textContent = APP_VERSION;
   import { requireLogin, logout, logAction } from "./js/session.js";
   import { createUser, listUsers, setActive, changeRole, issueNewPassword, isOnline } from "./js/users.js";
+  import { getSettings, saveSettings, shiftEnd, getCurrentVessel, createVessel, updateVessel,
+           listSkips, saveSkip, deleteSkip, skipIsOverdue } from "./js/settings.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
@@ -86,16 +144,19 @@
 
   // Menu depends on level.
   const tabs = [["home", "Home"]];
-  if (me.role === "admin") tabs.push(["users", "Users"]);
+  if (["admin", "shipping"].includes(me.role)) tabs.push(["vessel", "Vessel"]);
+  if (me.role === "admin") tabs.push(["settings", "Settings"], ["users", "Users"]);
   tabs.push(["account", "My account"]);
   $("nav").innerHTML = tabs.map(([k, t]) => `<button data-k="${k}">${t}</button>`).join("");
   const show = (k) => {
     document.querySelectorAll(".section").forEach(s => s.classList.toggle("active", s.id === "sec-" + k));
     document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("active", b.dataset.k === k));
     if (k === "users") renderUsers();
+    if (k === "vessel") renderVessel();
+    if (k === "settings") renderSettings();
+    if (k === "home") renderHome();
   };
   $("nav").onclick = (e) => e.target.dataset.k && show(e.target.dataset.k);
-  show("home");
 
   // ---- Users (admin) ----
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -162,6 +223,141 @@
     $("addBtn").disabled = false;
   });
 
+  // ---- Home ----
+  const mt = (kg) => (Number(kg || 0) / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 });
+  async function renderHome() {
+    const v = await getCurrentVessel();
+    $("homeVessel").innerHTML = v
+      ? `Current vessel: <b>${esc(v.name)}</b> — ${esc(v.cargo)} — total ${mt(v.totalKg)} MT`
+      : `<span class="muted">No active vessel yet.</span>`;
+  }
+
+  // ---- Vessel (shipping + admin) ----
+  let vessel = null;
+  async function renderVessel() {
+    vessel = await getCurrentVessel();
+    $("vMsg").textContent = "";
+    $("vTitle").textContent = vessel ? `Current vessel: ${vessel.name}` : "New vessel";
+    $("vHint").textContent = vessel ? "Every change is recorded with your name." : "No active vessel. Enter the details to start one.";
+    $("vName").value = vessel?.name || "";
+    $("vCargo").value = vessel?.cargo || "";
+    $("vTotal").value = vessel ? vessel.totalKg / 1000 : "";
+    $("vTrim").value = vessel ? vessel.trimmingKg / 1000 : "";
+    $("vMax").value = vessel ? vessel.maxLoadKg / 1000 : "";
+    $("vBtn").textContent = vessel ? "Save changes" : "Start vessel";
+  }
+  $("vForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("vMsg"); msg.className = "error"; msg.textContent = "";
+    const data = { name: $("vName").value, cargo: $("vCargo").value, totalMt: $("vTotal").value,
+                   trimmingMt: $("vTrim").value, maxLoadMt: $("vMax").value };
+    try {
+      if (vessel) { if (!confirm("Save changes to the vessel?")) return; await updateVessel(vessel, data); }
+      else await createVessel(data);
+      await renderVessel();
+      msg.className = "error ok"; msg.textContent = "Saved.";
+    } catch (ex) { msg.textContent = ex.message; }
+  });
+
+  // ---- Settings (admin) ----
+  let settings = null;
+  function drawShifts() {
+    const s = settings.shifts;
+    $("shiftRows").innerHTML = s.map((x, i) => `
+      <tr>
+        <td><input data-sn="${i}" value="${esc(x.name)}"></td>
+        <td><input data-ss="${i}" type="time" value="${x.start}"></td>
+        <td class="muted">${s.length > 1 ? shiftEnd([...s].sort((a, b) => a.start.localeCompare(b.start)),
+            [...s].sort((a, b) => a.start.localeCompare(b.start)).indexOf(x)) : x.start + " (24h)"}</td>
+        <td>${s.length > 1 ? `<button class="btn small light" data-sd="${i}">Remove</button>` : ""}</td>
+      </tr>`).join("");
+  }
+  async function renderSettings() {
+    settings = await getSettings();
+    $("sMsg").textContent = "";
+    drawShifts();
+    $("sTare").value = settings.tareDiffKg;
+    $("sSkipMode").value = settings.skipMode;
+    $("sSkipDef").value = settings.skipDefaultKg;
+    $("sSkipDays").value = settings.skipCheckDays;
+    $("sCont").value = settings.containerDefaultKg;
+    $("sIdle").value = settings.idleMinutes;
+    toggleSkipMode();
+    renderSkips();
+  }
+  function toggleSkipMode() {
+    const byNo = $("sSkipMode").value === "number";
+    $("sSkipDefWrap").style.display = byNo ? "none" : "";
+    $("skipCard").style.display = byNo ? "" : "none";
+  }
+  $("sSkipMode").onchange = toggleSkipMode;
+  $("shiftRows").addEventListener("input", (e) => {
+    const t = e.target;
+    if (t.dataset.sn !== undefined) settings.shifts[t.dataset.sn].name = t.value;
+  });
+  $("shiftRows").addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.dataset.ss !== undefined) { settings.shifts[t.dataset.ss].start = t.value; drawShifts(); }
+  });
+  $("shiftRows").addEventListener("click", (e) => {
+    if (e.target.dataset.sd === undefined) return;
+    settings.shifts.splice(Number(e.target.dataset.sd), 1); drawShifts();
+  });
+  $("addShift").onclick = () => { settings.shifts.push({ name: "New shift", start: "00:00" }); drawShifts(); };
+  $("saveSettings").onclick = async () => {
+    const msg = $("sMsg"); msg.className = "error"; msg.textContent = "";
+    const num = (id, min = 0) => { const n = Number($(id).value); if (!isFinite(n) || n < min) throw new Error("Check the numbers"); return n; };
+    try {
+      await saveSettings({
+        shifts: settings.shifts,
+        tareDiffKg: num("sTare"),
+        skipMode: $("sSkipMode").value,
+        skipDefaultKg: num("sSkipDef"),
+        skipCheckDays: num("sSkipDays"),
+        containerDefaultKg: num("sCont"),
+        idleMinutes: num("sIdle", 5)
+      });
+      await renderSettings();
+      msg.className = "error ok"; msg.textContent = "Settings saved.";
+    } catch (ex) { msg.textContent = ex.message; }
+  };
+
+  let skips = [];
+  async function renderSkips() {
+    skips = await listSkips();
+    $("skipRows").innerHTML = skips.length ? skips.map((k, i) => {
+      const late = skipIsOverdue(k, settings.skipCheckDays);
+      return `<tr>
+        <td><b>${esc(k.no)}</b></td>
+        <td>${k.weightKg.toLocaleString()}</td>
+        <td style="color:${late ? "var(--bad)" : "inherit"}">${k.lastWeighedAt ? k.lastWeighedAt.toDate().toLocaleDateString("en-GB") : "-"}${late ? " — re-weigh due" : ""}</td>
+        <td class="actions"><button class="btn small light" data-kw="${i}">Re-weigh</button>
+            <button class="btn small bad" data-kd="${i}">Delete</button></td></tr>`;
+    }).join("") : `<tr><td colspan="4" class="muted">No skips yet.</td></tr>`;
+  }
+  $("skipForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("kMsg"); msg.className = "error"; msg.textContent = "";
+    try { await saveSkip($("kNo").value, $("kW").value, true); e.target.reset(); renderSkips(); }
+    catch (ex) { msg.textContent = ex.message; }
+  });
+  $("skipRows").addEventListener("click", async (e) => {
+    const t = e.target;
+    try {
+      if (t.dataset.kw !== undefined) {
+        const k = skips[t.dataset.kw];
+        const w = prompt(`New empty weight for skip ${k.no} (KG):`, k.weightKg);
+        if (w === null) return;
+        await saveSkip(k.no, w, false); renderSkips();
+      }
+      if (t.dataset.kd !== undefined) {
+        const k = skips[t.dataset.kd];
+        if (!confirm(`Delete skip ${k.no}?`)) return;
+        await deleteSkip(k.no); renderSkips();
+      }
+    } catch (ex) { alert(ex.message); }
+  });
+
   // ---- Own password ----
   $("pwForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -178,6 +374,8 @@
       msg.textContent = (ex.code || "").includes("invalid-credential") ? "Current password is wrong" : ex.message;
     }
   });
+
+  show("home");
 </script>
 </body>
 </html>

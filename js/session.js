@@ -77,7 +77,12 @@ export function requireLogin(allowedRoles = null) {
       if (allowedRoles && !allowedRoles.includes(profile.role)) { location.href = "app.html"; return; }
       window.__profile = profile;
       startPresence(user.uid);
-      startIdleTimer();
+      let idle = IDLE_LOGOUT_MINUTES;
+      try {
+        const s = await getDoc(doc(db, "settings", "general"));
+        if (s.exists() && Number(s.data().idleMinutes) > 0) idle = Number(s.data().idleMinutes);
+      } catch (e) { /* keep default */ }
+      startIdleTimer(idle);
       resolve(profile);
     });
   });
@@ -89,11 +94,11 @@ function startPresence(uid) {
   setInterval(ping, 60 * 1000);
 }
 
-function startIdleTimer() {
+function startIdleTimer(minutes) {
   let timer;
   const reset = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => logout("auto-logout (idle)"), IDLE_LOGOUT_MINUTES * 60 * 1000);
+    timer = setTimeout(() => logout("auto-logout (idle)"), minutes * 60 * 1000);
   };
   ["click", "keydown", "mousemove", "touchstart"].forEach(ev => window.addEventListener(ev, reset, { passive: true }));
   reset();

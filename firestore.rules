@@ -27,6 +27,27 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isShipping() { return isActive() && me().role in ['admin', 'shipping']; }
+
+    // System settings (admin). The "current" doc points to the active vessel (shipping can set it).
+    match /settings/{id} {
+      allow read: if isActive();
+      allow write: if isAdmin() || (id == 'current' && isShipping());
+    }
+
+    // Vessels: shipping and admin create and edit; never deleted (archived later).
+    match /vessels/{id} {
+      allow read: if isActive();
+      allow create, update: if isShipping();
+      allow delete: if false;
+    }
+
+    // Skips and their empty weights (admin).
+    match /skips/{no} {
+      allow read: if isActive();
+      allow write: if isAdmin();
+    }
+
     // Activity log: anyone signed in adds their own entries; only admin reads; nobody edits or deletes.
     match /activityLog/{id} {
       allow create: if isActive() && request.resource.data.uid == request.auth.uid;
