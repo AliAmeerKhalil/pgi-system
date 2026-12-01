@@ -260,7 +260,7 @@
             <option value="weighbridge">Weighbridge</option>
             <option value="shipping">Shipping</option>
             <option value="stevedore">Stevedore</option>
-            <option value="visitor">Visitor</option>
+            <option value="visitor">Management</option>
             <option value="admin">Admin</option>
           </select></div>
         <div><label>Password</label><input id="nPass" type="text" placeholder="min 6 characters"></div>
@@ -308,7 +308,7 @@
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
   const $ = (id) => document.getElementById(id);
-  const ROLE_LABEL = { admin: "Admin", weighbridge: "Weighbridge", shipping: "Shipping", stevedore: "Stevedore", visitor: "Visitor" };
+  const ROLE_LABEL = { admin: "Admin", weighbridge: "Weighbridge", shipping: "Shipping", stevedore: "Stevedore", visitor: "Management" };
 
   const me = await requireLogin();
   $("who").textContent = `${me.name} · ${ROLE_LABEL[me.role]}`;
