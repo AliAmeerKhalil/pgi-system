@@ -200,7 +200,7 @@ export async function setHold(trip, hold, reason = "") {
 }
 
 // ---- Discharge into a hold: closes the trip and opens the truck's next trip ----
-export async function discharge(trip, holdNo) {
+export async function discharge(trip, holdNo, deviation = "") {
   const me = window.__profile;
   const tripRef = doc(db, "trips", trip.id);
   const vesselRef = doc(db, "vessels", trip.vesselId);
@@ -212,11 +212,16 @@ export async function discharge(trip, holdNo) {
     if (t.data().held) throw new Error("This truck is on hold.");
     const holds = v.data().holds || {};
     if (!holds[holdNo]) throw new Error(`Hold ${holdNo} is not in the stowage plan.`);
+    const vd = v.data();
+    if ((vd.sequence || []).length && vd.trimPhase !== "trimming" && !holds[holdNo].open)
+      throw new Error(`Hold ${holdNo} is closed. Ask Shipping to open it.`);
     const net = t.data().netKg;
     tx.update(tripRef, { status: "discharged", holdNo, dischargedAt: serverTimestamp(),
-                         dischargedBy: auth.currentUser.uid, dischargedByName: me.name });
+                         dischargedBy: auth.currentUser.uid, dischargedByName: me.name,
+                         ...(deviation ? { seqDeviation: deviation } : {}) });
     tx.update(vesselRef, { [`holds.${holdNo}.loadedKg`]: (holds[holdNo].loadedKg || 0) + net,
-      ...(t.data().trimming ? { [`holds.${holdNo}.trimKg`]: (holds[holdNo].trimKg || 0) + net } : {}) });
+      ...(t.data().trimming ? { [`holds.${holdNo}.trimKg`]: (holds[holdNo].trimKg || 0) + net } : {}),
+      ...(holds[holdNo].open ? { [`holds.${holdNo}.openLoadedKg`]: (holds[holdNo].openLoadedKg || 0) + net } : {}) });
     const td = truck.exists() ? truck.data() : {};
     tx.set(nextRef, {
       vesselId: trip.vesselId, truckNo: trip.truckNo, emptyKg: td.emptyKg ?? t.data().emptyKg,
@@ -225,7 +230,8 @@ export async function discharge(trip, holdNo) {
     });
     tx.set(truckRef, { openTripId: nextRef.id }, { merge: true });
   });
-  await logAction("discharge", `${trip.deliveryNo || ""} ${trip.truckNo} | net ${trip.netKg} kg | hold ${holdNo}`);
+  await logAction("discharge", `${trip.deliveryNo || ""} ${trip.truckNo} | net ${trip.netKg} kg | hold ${holdNo}` +
+    (deviation ? ` | sequence deviation: ${deviation}` : ""));
 }
 
 // ---- Admin: give delivery numbers to trips weighed before v0.7.0 (in order of PGI time) ----
