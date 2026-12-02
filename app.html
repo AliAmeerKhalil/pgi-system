@@ -460,6 +460,7 @@
 
   // ---- Home ----
   const mt = (kg) => (Number(kg || 0) / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 });
+  const mt3 = (kg) => (Number(kg || 0) / 1000).toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
   // Weight unit chosen by this user on this PC (stored values are always KG).
   let unit = "MT";
   try { unit = localStorage.getItem("pgi.unit") || "MT"; } catch (e) {}
@@ -1506,8 +1507,8 @@
     const tp = holds.reduce((a, n) => a + (plan[n] || 0), 0), td = holds.reduce((a, n) => a + (done[n] || 0), 0);
     return `<h3 style="margin:14px 0 6px">TRIMMING</h3><table class="${cls}" style="width:auto;min-width:50%">
       <thead><tr><th>Hold</th><th>Plan (MT)</th><th>Loaded (MT)</th><th>Left (MT)</th></tr></thead><tbody>
-      ${holds.map(n => `<tr><td>${esc(n)}</td><td>${plan[n] ? mt(plan[n]) : "—"}</td><td>${mt(done[n] || 0)}</td><td>${plan[n] ? mt(plan[n] - (done[n] || 0)) : "—"}</td></tr>`).join("")}
-      <tr class="tot"><td>TOTAL</td><td>${mt(tp)}</td><td>${mt(td)}</td><td>${mt(tp - td)}</td></tr></tbody></table>`;
+      ${holds.map(n => `<tr><td>${esc(n)}</td><td>${plan[n] ? mt3(plan[n]) : "—"}</td><td>${mt3(done[n] || 0)}</td><td>${plan[n] ? mt3(plan[n] - (done[n] || 0)) : "—"}</td></tr>`).join("")}
+      <tr class="tot"><td>TOTAL</td><td>${mt3(tp)}</td><td>${mt3(td)}</td><td>${mt3(tp - td)}</td></tr></tbody></table>`;
   }
 
   function currentNotes() {
@@ -1549,13 +1550,13 @@
       <table class="r"><thead><tr><th>HOLD</th><th>CARGO</th><th>TOTAL SKIPS/CNT</th><th>WEIGHT (MT)</th><th>GRAND TOTAL SKIPS/CNT</th>
         <th>GRAND TOTAL WEIGHT (MT)</th><th>STOWAGE (MT)</th><th>BALANCE TO LOAD (MT)</th><th>REMARKS</th></tr></thead><tbody>
         ${rows.map(r => `<tr>${r.first ? `<td rowspan="${r.span}"><b>${esc(r.no)}</b></td>` : ""}
-          <td>${r.label}</td><td>${r.c.count || ""}</td><td>${r.c.kg ? mt(r.c.kg) : ""}</td><td>${r.c.totCount || ""}</td><td>${r.c.totKg ? mt(r.c.totKg) : ""}</td>
-          ${r.first ? `<td rowspan="${r.span}">${mt(r.target)}</td><td rowspan="${r.span}">${mt(r.balance)}</td>
+          <td>${r.label}</td><td>${r.c.count || ""}</td><td>${r.c.kg ? mt3(r.c.kg) : ""}</td><td>${r.c.totCount || ""}</td><td>${r.c.totKg ? mt3(r.c.totKg) : ""}</td>
+          ${r.first ? `<td rowspan="${r.span}">${mt3(r.target)}</td><td rowspan="${r.span}">${mt3(r.balance)}</td>
           <td rowspan="${r.span}" class="rm">${esc(notes[r.no] || "")}</td>` : ""}</tr>`).join("")}
-        <tr class="tot"><td colspan="2">TOTAL</td><td>${sum.count}</td><td>${mt(sum.kg)}</td><td>${sum.totCount}</td><td>${mt(sum.totKg)}</td>
-          <td>${mt(target)}</td><td>${mt(target - sum.totKg)}</td><td></td></tr>
+        <tr class="tot"><td colspan="2">TOTAL</td><td>${sum.count}</td><td>${mt3(sum.kg)}</td><td>${sum.totCount}</td><td>${mt3(sum.totKg)}</td>
+          <td>${mt3(target)}</td><td>${mt3(target - sum.totKg)}</td><td></td></tr>
       </tbody></table>
-      ${rep.pending.length ? `<p>Loaded, not yet discharged at end of shift: ${rep.pending.length} trucks, ${mt(rep.pending.reduce((a, t) => a + t.netKg, 0))} MT</p>` : ""}
+      ${rep.pending.length ? `<p>Loaded, not yet discharged at end of shift: ${rep.pending.length} trucks, ${mt3(rep.pending.reduce((a, t) => a + t.netKg, 0))} MT</p>` : ""}
       ${trimSummaryHtml("r")}
       <div class="foot"><span>Prepared by ${esc(me.name)} — ${new Date().toLocaleString("en-GB")}</span><span>PGI System ${APP_VERSION}</span></div>`;
     const name = `Loading Report ${vessel.name} ${date} ${shift}`.replace(/[\\/:*?"<>|]+/g, "-");
@@ -1571,33 +1572,91 @@
     win.document.close();
   }
 
-  // Saves a real PDF file without the print dialog. The PDF library loads the first time it is needed.
+  // Saves a real PDF file without the print dialog. The table is drawn directly into the PDF
+  // (not a screenshot), so nothing can be cut off. The PDF tools load the first time they are needed.
   let pdfLib = null;
+  const loadScript = (src) => new Promise((ok, fail) => {
+    const sc = document.createElement("script");
+    sc.src = src; sc.onload = ok; sc.onerror = fail;
+    document.head.appendChild(sc);
+  });
   function loadPdfLib() {
-    if (window.html2pdf) return Promise.resolve();
-    if (!pdfLib) pdfLib = new Promise((ok, fail) => {
-      const sc = document.createElement("script");
-      sc.src = "https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js";
-      sc.onload = ok; sc.onerror = () => { pdfLib = null; fail(new Error("Couldn't load the PDF tool. Check the internet connection, or use Print and choose Save as PDF.")); };
-      document.head.appendChild(sc);
-    });
+    if (window.jspdf?.jsPDF?.API?.autoTable) return Promise.resolve();
+    if (!pdfLib) pdfLib = loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js")
+      .then(() => loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"))
+      .catch(() => { pdfLib = null; throw new Error("Couldn't load the PDF tool. Check the internet connection, or use Print and choose Save as PDF."); });
     return pdfLib;
+  }
+  async function logoDataUrl() {
+    const blob = await (await fetch("img/logo.jpg")).blob();
+    return await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
   }
   async function saveShiftPdf() {
     const btn = $("rPdf"); btn.disabled = true; btn.textContent = "Preparing PDF…";
     try {
       await loadPdfLib();
-      const p = shiftReportParts(".pdfrep");
-      const box = document.createElement("div");
-      box.innerHTML = `<style>${p.css}</style><div class="pdfrep" style="width:1080px;padding:10px">${p.body}</div>`;
-      await window.html2pdf().set({
-        margin: 8, filename: p.name + ".pdf",
-        image: { type: "jpeg", quality: 0.95 },
-        html2canvas: { scale: 2, useCORS: true, backgroundColor: "#ffffff" },
-        jsPDF: { unit: "mm", format: "a4", orientation: "landscape" },
-        pagebreak: { mode: ["css", "legacy"] }
-      }).from(box).save();
-      logAction("save shift report PDF", p.name);
+      const { vessel, date, shift, range, rep } = repShift;
+      const notes = currentNotes(), rows = shiftReportRows();
+      const sum = rows.reduce((a, r) => ({ count: a.count + r.c.count, kg: a.kg + r.c.kg, totCount: a.totCount + r.c.totCount, totKg: a.totKg + r.c.totKg }),
+                              { count: 0, kg: 0, totCount: 0, totKg: 0 });
+      const target = Object.values(vessel.holds || {}).reduce((a, h) => a + h.targetKg, 0);
+      const [y, m, d] = date.split("-");
+      const pdf = new window.jspdf.jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+      const W = pdf.internal.pageSize.getWidth();
+
+      pdf.setFont("helvetica", "bold"); pdf.setFontSize(16);
+      pdf.text("DRI LOADING REPORT", 12, 16);
+      pdf.setFontSize(10);
+      const info = [["LOCATION", repSettings.location], ["VESSEL", `${vessel.name} - ${vessel.cargo}`],
+                    ["DATE", `${d}/${m}/${y}`], ["SHIFT", `${shift}   FROM ${range.from}   TO ${range.to}`]];
+      info.forEach(([k, v], i) => { pdf.setFont("helvetica", "bold"); pdf.text(k, 12, 25 + i * 6);
+                                    pdf.setFont("helvetica", "normal"); pdf.text(String(v), 42, 25 + i * 6); });
+      try { pdf.addImage(await logoDataUrl(), "JPEG", W - 12 - 42, 8, 42, 20); } catch (e) { /* report without logo */ }
+
+      const body = rows.map(r => {
+        const row = [];
+        if (r.first) row.push({ content: r.no, rowSpan: r.span, styles: { fontStyle: "bold", valign: "middle" } });
+        row.push(r.label, r.c.count || "", r.c.kg ? mt3(r.c.kg) : "", r.c.totCount || "", r.c.totKg ? mt3(r.c.totKg) : "");
+        if (r.first) row.push({ content: mt3(r.target), rowSpan: r.span, styles: { valign: "middle" } },
+                              { content: mt3(r.balance), rowSpan: r.span, styles: { valign: "middle" } },
+                              { content: notes[r.no] || "", rowSpan: r.span, styles: { halign: "left", valign: "middle" } });
+        return row;
+      });
+      body.push([{ content: "TOTAL", colSpan: 2 }, sum.count, mt3(sum.kg), sum.totCount, mt3(sum.totKg), mt3(target), mt3(target - sum.totKg), ""]
+        .map(c => typeof c === "object" ? { ...c, styles: { fontStyle: "bold", fillColor: [240, 240, 240] } }
+                                        : { content: c, styles: { fontStyle: "bold", fillColor: [240, 240, 240] } }));
+      const grid = { theme: "grid", styles: { fontSize: 9, halign: "center", valign: "middle", textColor: 0, lineColor: 0, lineWidth: 0.2, cellPadding: 2 },
+                     headStyles: { fillColor: [230, 230, 230], textColor: 0, fontStyle: "bold", fontSize: 8 }, margin: { left: 12, right: 12 } };
+      pdf.autoTable({ ...grid, startY: 48,
+        head: [["HOLD", "CARGO", "TOTAL SKIPS/CNT", "WEIGHT (MT)", "GRAND TOTAL SKIPS/CNT", "GRAND TOTAL WEIGHT (MT)", "STOWAGE (MT)", "BALANCE TO LOAD (MT)", "REMARKS"]],
+        body, columnStyles: { 8: { cellWidth: 60 } } });
+      let yPos = pdf.lastAutoTable.finalY + 6;
+      pdf.setFont("helvetica", "normal"); pdf.setFontSize(9);
+      if (rep.pending.length) {
+        pdf.text(`Loaded, not yet discharged at end of shift: ${rep.pending.length} trucks, ${mt3(rep.pending.reduce((a, t) => a + t.netKg, 0))} MT`, 12, yPos);
+        yPos += 6;
+      }
+      // Trimming summary, when there is one.
+      const plan = vessel.trimPlan || {}, end = range.end.getTime(), done = {};
+      repTrips.forEach(t => { if (t.trimming && t.status === "discharged" && t.dischargedAt && t.dischargedAt.toMillis() < end)
+                                done[t.holdNo] = (done[t.holdNo] || 0) + t.netKg; });
+      const th = [...new Set([...Object.keys(plan), ...Object.keys(done)])].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      if (th.length) {
+        pdf.setFont("helvetica", "bold"); pdf.text("TRIMMING", 12, yPos + 2);
+        const tp = th.reduce((a, n) => a + (plan[n] || 0), 0), td = th.reduce((a, n) => a + (done[n] || 0), 0);
+        pdf.autoTable({ ...grid, startY: yPos + 4, tableWidth: 120,
+          head: [["HOLD", "PLAN (MT)", "LOADED (MT)", "LEFT (MT)"]],
+          body: [...th.map(n => [n, plan[n] ? mt3(plan[n]) : "-", mt3(done[n] || 0), plan[n] ? mt3(plan[n] - (done[n] || 0)) : "-"]),
+                 ["TOTAL", mt3(tp), mt3(td), mt3(tp - td)].map(c => ({ content: c, styles: { fontStyle: "bold", fillColor: [240, 240, 240] } }))] });
+        yPos = pdf.lastAutoTable.finalY + 6;
+      }
+      pdf.setFont("helvetica", "normal"); pdf.setFontSize(8);
+      const H = pdf.internal.pageSize.getHeight();
+      pdf.text(`Prepared by ${me.name} - ${new Date().toLocaleString("en-GB")}`, 12, H - 8);
+      pdf.text(`PGI System ${APP_VERSION}`, W - 12, H - 8, { align: "right" });
+      const name = `Loading Report ${vessel.name} ${date} ${shift}`.replace(/[\\/:*?"<>|]+/g, "-");
+      pdf.save(name + ".pdf");
+      logAction("save shift report PDF", name);
     } catch (ex) { alert(ex.message); }
     btn.disabled = false; btn.textContent = "Save PDF";
   }
