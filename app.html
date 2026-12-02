@@ -460,7 +460,6 @@
 
   // ---- Home ----
   const mt = (kg) => (Number(kg || 0) / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 });
-  const mt3 = (kg) => (Number(kg || 0) / 1000).toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
   // Weight unit chosen by this user on this PC (stored values are always KG).
   let unit = "MT";
   try { unit = localStorage.getItem("pgi.unit") || "MT"; } catch (e) {}
@@ -1507,8 +1506,8 @@
     const tp = holds.reduce((a, n) => a + (plan[n] || 0), 0), td = holds.reduce((a, n) => a + (done[n] || 0), 0);
     return `<h3 style="margin:14px 0 6px">TRIMMING</h3><table class="${cls}" style="width:auto;min-width:50%">
       <thead><tr><th>Hold</th><th>Plan (MT)</th><th>Loaded (MT)</th><th>Left (MT)</th></tr></thead><tbody>
-      ${holds.map(n => `<tr><td>${esc(n)}</td><td>${plan[n] ? mt3(plan[n]) : "—"}</td><td>${mt3(done[n] || 0)}</td><td>${plan[n] ? mt3(plan[n] - (done[n] || 0)) : "—"}</td></tr>`).join("")}
-      <tr class="tot"><td>TOTAL</td><td>${mt3(tp)}</td><td>${mt3(td)}</td><td>${mt3(tp - td)}</td></tr></tbody></table>`;
+      ${holds.map(n => `<tr><td>${esc(n)}</td><td>${plan[n] ? mt(plan[n]) : "—"}</td><td>${mt(done[n] || 0)}</td><td>${plan[n] ? mt(plan[n] - (done[n] || 0)) : "—"}</td></tr>`).join("")}
+      <tr class="tot"><td>TOTAL</td><td>${mt(tp)}</td><td>${mt(td)}</td><td>${mt(tp - td)}</td></tr></tbody></table>`;
   }
 
   function currentNotes() {
@@ -1550,13 +1549,13 @@
       <table class="r"><thead><tr><th>HOLD</th><th>CARGO</th><th>TOTAL SKIPS/CNT</th><th>WEIGHT (MT)</th><th>GRAND TOTAL SKIPS/CNT</th>
         <th>GRAND TOTAL WEIGHT (MT)</th><th>STOWAGE (MT)</th><th>BALANCE TO LOAD (MT)</th><th>REMARKS</th></tr></thead><tbody>
         ${rows.map(r => `<tr>${r.first ? `<td rowspan="${r.span}"><b>${esc(r.no)}</b></td>` : ""}
-          <td>${r.label}</td><td>${r.c.count || ""}</td><td>${r.c.kg ? mt3(r.c.kg) : ""}</td><td>${r.c.totCount || ""}</td><td>${r.c.totKg ? mt3(r.c.totKg) : ""}</td>
-          ${r.first ? `<td rowspan="${r.span}">${mt3(r.target)}</td><td rowspan="${r.span}">${mt3(r.balance)}</td>
+          <td>${r.label}</td><td>${r.c.count || ""}</td><td>${r.c.kg ? mt(r.c.kg) : ""}</td><td>${r.c.totCount || ""}</td><td>${r.c.totKg ? mt(r.c.totKg) : ""}</td>
+          ${r.first ? `<td rowspan="${r.span}">${mt(r.target)}</td><td rowspan="${r.span}">${mt(r.balance)}</td>
           <td rowspan="${r.span}" class="rm">${esc(notes[r.no] || "")}</td>` : ""}</tr>`).join("")}
-        <tr class="tot"><td colspan="2">TOTAL</td><td>${sum.count}</td><td>${mt3(sum.kg)}</td><td>${sum.totCount}</td><td>${mt3(sum.totKg)}</td>
-          <td>${mt3(target)}</td><td>${mt3(target - sum.totKg)}</td><td></td></tr>
+        <tr class="tot"><td colspan="2">TOTAL</td><td>${sum.count}</td><td>${mt(sum.kg)}</td><td>${sum.totCount}</td><td>${mt(sum.totKg)}</td>
+          <td>${mt(target)}</td><td>${mt(target - sum.totKg)}</td><td></td></tr>
       </tbody></table>
-      ${rep.pending.length ? `<p>Loaded, not yet discharged at end of shift: ${rep.pending.length} trucks, ${mt3(rep.pending.reduce((a, t) => a + t.netKg, 0))} MT</p>` : ""}
+      ${rep.pending.length ? `<p>Loaded, not yet discharged at end of shift: ${rep.pending.length} trucks, ${mt(rep.pending.reduce((a, t) => a + t.netKg, 0))} MT</p>` : ""}
       ${trimSummaryHtml("r")}
       <div class="foot"><span>Prepared by ${esc(me.name)} — ${new Date().toLocaleString("en-GB")}</span><span>PGI System ${APP_VERSION}</span></div>`;
     const name = `Loading Report ${vessel.name} ${date} ${shift}`.replace(/[\\/:*?"<>|]+/g, "-");
@@ -1590,17 +1589,14 @@
       await loadPdfLib();
       const p = shiftReportParts(".pdfrep");
       const box = document.createElement("div");
-      box.innerHTML = `<style>${p.css}</style><div class="pdfrep" style="width:1040px;padding:8px">${p.body}</div>`;
-      const scrolled = window.scrollY;
-      window.scrollTo(0, 0);   // html2canvas shifts the picture by the page scroll
+      box.innerHTML = `<style>${p.css}</style><div class="pdfrep" style="width:1080px;padding:10px">${p.body}</div>`;
       await window.html2pdf().set({
         margin: 8, filename: p.name + ".pdf",
         image: { type: "jpeg", quality: 0.95 },
-        html2canvas: { scale: 2, useCORS: true, backgroundColor: "#ffffff", scrollX: 0, scrollY: 0, windowWidth: 1100 },
+        html2canvas: { scale: 2, useCORS: true, backgroundColor: "#ffffff" },
         jsPDF: { unit: "mm", format: "a4", orientation: "landscape" },
         pagebreak: { mode: ["css", "legacy"] }
       }).from(box).save();
-      window.scrollTo(0, scrolled);
       logAction("save shift report PDF", p.name);
     } catch (ex) { alert(ex.message); }
     btn.disabled = false; btn.textContent = "Save PDF";
