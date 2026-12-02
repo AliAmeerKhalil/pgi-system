@@ -7,6 +7,14 @@ import { getAuth, signInWithEmailAndPassword, EmailAuthProvider, reauthenticateW
 import { getFirestore, doc, getDoc, collection, query, where, onSnapshot, runTransaction, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
+// Loading is stopped for the draft survey once the trimming quantity is reached,
+// or when Shipping stops it by hand. Shipping restarts it with the captain's trimming plan.
+export function loadingStopped(v) {
+  if (!v) return false;
+  if (v.trimPhase === "stopped") return true;
+  return (v.trimPhase || "normal") === "normal" && v.trimmingKg > 0 && (v.loadedKg || 0) >= v.totalKg - v.trimmingKg;
+}
+
 export const STATUS = { truck_in: "Truck In", loaded: "Loaded", discharged: "Discharged", cancelled: "Cancelled" };
 
 // ---- Shifts and the operational day (uses this PC's clock) ----
@@ -70,25 +78,35 @@ export async function pgi(trip, grossKg, payload, override = null) {
   const me = window.__profile;
   const tripRef = doc(db, "trips", trip.id);
   const vesselRef = doc(db, "vessels", trip.vesselId);
-  let net = 0;
+  const counterRef = doc(db, "counters", "deliveryNo");
+  let net = 0, dn = "", trimming = false;
   await runTransaction(db, async (tx) => {
     const t = await tx.get(tripRef);
     const v = await tx.get(vesselRef);
+    const c = await tx.get(counterRef);
     if (!t.exists() || t.data().status !== "truck_in") throw new Error("This truck is no longer waiting for PGI. Refresh.");
+    const vd = v.data();
+    if (loadingStopped(vd)) throw new Error("Loading is stopped for the draft survey. Wait for Shipping to restart it.");
     const d = t.data();
     net = grossKg - d.emptyKg - payload.carrierKg;
     if (net <= 0) throw new Error("Net weight is zero or less. Check the gross weight.");
+    const next = c.exists() ? c.data().next : 100001;
+    dn = "DN-" + next;
+    trimming = vd.trimPhase === "trimming";
+    tx.set(counterRef, { next: next + 1 });
     tx.update(tripRef, {
+      deliveryNo: dn, trimming,
       grossKg, netKg: net, status: "loaded",
       carrierType: payload.carrierType, skipNo: payload.skipNo || "", carrierKg: payload.carrierKg,
       pgiAt: serverTimestamp(), pgiBy: auth.currentUser.uid, pgiByName: me.name,
       ...(override ? { overrideBy: override.name, overrideReason: override.reason } : {})
     });
-    tx.update(vesselRef, { loadedKg: (v.data().loadedKg || 0) + net, tripCount: (v.data().tripCount || 0) + 1 });
+    tx.update(vesselRef, { loadedKg: (vd.loadedKg || 0) + net, tripCount: (vd.tripCount || 0) + 1,
+                           ...(trimming ? { trimLoadedKg: (vd.trimLoadedKg || 0) + net } : {}) });
   });
-  await logAction("PGI", `${trip.truckNo} | ${payload.carrierType}${payload.skipNo ? " " + payload.skipNo : ""} ${payload.carrierKg} kg | gross ${grossKg} | net ${net} kg` +
+  await logAction("PGI", `${dn}${trimming ? " (trimming)" : ""} | ${trip.truckNo} | ${payload.carrierType}${payload.skipNo ? " " + payload.skipNo : ""} ${payload.carrierKg} kg | gross ${grossKg} | net ${net} kg` +
     (override ? ` | over limit, approved by ${override.name}: ${override.reason}` : ""));
-  return net;
+  return { net, dn, trimming };
 }
 
 // ---- Delete (before PGI: own password; after PGI: admin) ----
@@ -103,12 +121,13 @@ export async function deleteTrip(trip, reason, database = db) {
     if (!t.exists()) throw new Error("Already deleted. Refresh.");
     const d = t.data();
     if (d.status === "loaded") {
-      tx.update(vesselRef, { loadedKg: (v.data().loadedKg || 0) - d.netKg, tripCount: Math.max(0, (v.data().tripCount || 0) - 1) });
+      tx.update(vesselRef, { loadedKg: (v.data().loadedKg || 0) - d.netKg, tripCount: Math.max(0, (v.data().tripCount || 0) - 1),
+                             ...(d.trimming ? { trimLoadedKg: Math.max(0, (v.data().trimLoadedKg || 0) - d.netKg) } : {}) });
     }
     if (truck.exists() && truck.data().openTripId === trip.id) tx.update(truckRef, { openTripId: "" });
     tx.delete(tripRef);
   });
-  await logAction("delete trip", `${trip.truckNo} (${STATUS[trip.status]}${trip.netKg ? ", net " + trip.netKg + " kg" : ""}) | reason: ${reason}`);
+  await logAction("delete trip", `${trip.deliveryNo ? trip.deliveryNo + " " : ""}${trip.truckNo} (${STATUS[trip.status]}${trip.netKg ? ", net " + trip.netKg + " kg" : ""}) | reason: ${reason}`);
 }
 
 export async function editEmpty(trip, emptyKg, tareDay) {
@@ -196,7 +215,8 @@ export async function discharge(trip, holdNo) {
     const net = t.data().netKg;
     tx.update(tripRef, { status: "discharged", holdNo, dischargedAt: serverTimestamp(),
                          dischargedBy: auth.currentUser.uid, dischargedByName: me.name });
-    tx.update(vesselRef, { [`holds.${holdNo}.loadedKg`]: (holds[holdNo].loadedKg || 0) + net });
+    tx.update(vesselRef, { [`holds.${holdNo}.loadedKg`]: (holds[holdNo].loadedKg || 0) + net,
+      ...(t.data().trimming ? { [`holds.${holdNo}.trimKg`]: (holds[holdNo].trimKg || 0) + net } : {}) });
     const td = truck.exists() ? truck.data() : {};
     tx.set(nextRef, {
       vesselId: trip.vesselId, truckNo: trip.truckNo, emptyKg: td.emptyKg ?? t.data().emptyKg,
@@ -205,5 +225,36 @@ export async function discharge(trip, holdNo) {
     });
     tx.set(truckRef, { openTripId: nextRef.id }, { merge: true });
   });
-  await logAction("discharge", `${trip.truckNo} | net ${trip.netKg} kg | hold ${holdNo}`);
+  await logAction("discharge", `${trip.deliveryNo || ""} ${trip.truckNo} | net ${trip.netKg} kg | hold ${holdNo}`);
+}
+
+// ---- Admin: give delivery numbers to trips weighed before v0.7.0 (in order of PGI time) ----
+export async function previewBackfill(vesselId) {
+  const { getDocs } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+  const snap = await getDocs(query(collection(db, "trips"), where("vesselId", "==", vesselId)));
+  const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  const missing = all.filter(t => !t.deliveryNo && t.pgiAt && ["loaded", "discharged"].includes(t.status))
+    .sort((a, b) => a.pgiAt.toMillis() - b.pgiAt.toMillis());
+  const numbered = all.filter(t => t.deliveryNo);
+  const c = await getDoc(doc(db, "counters", "deliveryNo"));
+  return { missing, numbered, next: c.exists() ? c.data().next : 100001 };
+}
+
+export async function applyBackfill(missing) {
+  const { writeBatch } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+  const counterRef = doc(db, "counters", "deliveryNo");
+  let first = 0;
+  // Reserve a block of numbers so a PGI happening at the same moment can't take the same ones.
+  await runTransaction(db, async (tx) => {
+    const c = await tx.get(counterRef);
+    first = c.exists() ? c.data().next : 100001;
+    tx.set(counterRef, { next: first + missing.length });
+  });
+  for (let i = 0; i < missing.length; i += 400) {
+    const b = writeBatch(db);
+    missing.slice(i, i + 400).forEach((t, k) => b.update(doc(db, "trips", t.id), { deliveryNo: "DN-" + (first + i + k), dnBackfilled: true }));
+    await b.commit();
+  }
+  await logAction("backfill delivery numbers", `${missing.length} trips: DN-${first} to DN-${first + missing.length - 1}`);
+  return { first, last: first + missing.length - 1 };
 }

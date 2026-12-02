@@ -158,3 +158,31 @@ export async function closeVessel(vessel, clearTrucks) {
   }
   await logAction("close vessel", `${vessel.name} | ${open.size} open trips cancelled${clearTrucks ? " | trucks list cleared" : ""}`);
 }
+
+// ---- Trimming: stop for the draft survey, then load to the captain's plan ----
+export async function setTrimPhase(vessel, phase) {
+  await updateDoc(doc(db, "vessels", vessel.id), { trimPhase: phase });
+  await logAction(phase === "stopped" ? "stop loading" : "resume normal loading", vessel.name);
+}
+
+// plan = { holdNo: MT }. fromZero starts a new trimming round (after a draft survey).
+export async function saveTrimPlan(vessel, plan, fromZero) {
+  const trimPlan = {};
+  for (const [no, mtv] of Object.entries(plan)) {
+    const n = Number(mtv);
+    if (mtv === "" || n === 0) continue;
+    if (!isFinite(n) || n < 0) throw new Error(`Hold ${no}: quantity must be a positive number`);
+    if (!vessel.holds?.[no]) throw new Error(`Hold ${no} is not in the stowage plan`);
+    trimPlan[no] = Math.round(n * 1000);
+  }
+  if (!Object.keys(trimPlan).length) throw new Error("Enter the trimming quantity for at least one hold");
+  const upd = { trimPlan, trimPhase: "trimming" };
+  if (fromZero) {
+    upd.trimLoadedKg = 0;
+    upd.trimStartedAt = serverTimestamp();
+    for (const no of Object.keys(vessel.holds || {})) upd[`holds.${no}.trimKg`] = 0;
+  }
+  await updateDoc(doc(db, "vessels", vessel.id), upd);
+  const txt = Object.entries(trimPlan).map(([n, k]) => `${n}:${k / 1000}`).join(" ");
+  await logAction(fromZero ? "start trimming" : "change trimming plan", `${vessel.name} | ${txt}`);
+}

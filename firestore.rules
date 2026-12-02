@@ -40,7 +40,7 @@ service cloud.firestore {
       allow read: if isActive();
       allow create: if isShipping();
       allow update: if isShipping()
-        || (hasRole(['weighbridge']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['loadedKg', 'tripCount']))
+        || (hasRole(['weighbridge']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['loadedKg', 'tripCount', 'trimLoadedKg']))
         || (hasRole(['stevedore']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['holds']));
       allow delete: if false;
     }
@@ -64,6 +64,12 @@ service cloud.firestore {
     match /skips/{no} {
       allow read: if isActive();
       allow write: if isAdmin();
+    }
+
+    // Delivery number sequence (DN-100001, DN-100002, ...), moved forward at each PGI.
+    match /counters/{id} {
+      allow read: if isActive();
+      allow write: if hasRole(['admin', 'weighbridge']);
     }
 
     // Shift report remarks.

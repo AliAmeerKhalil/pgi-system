@@ -107,3 +107,8 @@ table.rep td.l { text-align: left; }
 table.rep textarea { width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 4px; font: inherit; font-size: 13px; }
 table.rep tr.tot td { font-weight: 700; background: #f2f5f9; }
 .card.danger { border-color: #f0a0a0; }
+
+/* v0.7.0: trimming */
+.st.trim { background: #fff0d6; color: #a15c00; border: 1px solid #f3c27a; }
+.statusbar .trimbox { background: #fff4e0; color: #8a4b00; font-weight: 700; }
+.hold .trimline { background: #fff4e0; color: #8a4b00; border-radius: 6px; padding: 5px 7px; font-size: 13px; font-weight: 600; margin-bottom: 6px; }

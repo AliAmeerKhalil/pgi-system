@@ -15,6 +15,7 @@
   <button class="btn small light" id="logoutBtn">Sign out</button>
 </header>
 
+<div class="banner" id="updBanner" style="display:none;margin:0;border-radius:0;text-align:center"></div>
 <main>
   <!-- Home: placeholder until the next build steps -->
   <section class="section" id="sec-home">
@@ -84,7 +85,7 @@
         <span><i style="background:#7b2cbf"></i>On hold</span><span><i style="background:#d97706"></i>Over limit (approved)</span>
         <span><i style="background:#c62828"></i>Waiting over 1 hour</span></div>
       <table>
-        <thead><tr><th>Truck</th><th>Status</th><th>Payload</th><th>Net (<span class="u"></span>)</th><th>Ship hold</th><th>Last update</th><th id="trackActHead"></th></tr></thead>
+        <thead><tr><th>Truck</th><th>Status</th><th>Delivery no.</th><th>Payload</th><th>Net (<span class="u"></span>)</th><th>Ship hold</th><th>Last update</th><th id="trackActHead"></th></tr></thead>
         <tbody id="trackRows"></tbody>
       </table>
     </div>
@@ -121,12 +122,14 @@
         <div><label>PGI to</label><input id="sTo" type="datetime-local"></div>
         <div><label>Truck number</label><input id="sTruck" placeholder="all"></div>
         <div><label>Hold</label><input id="sHold" placeholder="all"></div>
+        <div><label>Delivery no.</label><input id="sDn" placeholder="e.g. 100045"></div>
+        <div><label style="display:flex;gap:6px;align-items:center;color:var(--ink);margin-top:28px"><input type="checkbox" id="sTrim" style="width:auto"> Trimming only</label></div>
         <div><button class="btn" id="sGo">Search</button></div>
         <div><button class="btn light" id="sCsv">Export to Excel</button></div>
       </div>
       <div class="hint" id="sSum"></div>
       <div style="overflow-x:auto">
-        <table class="mt"><thead><tr><th>Truck</th><th>Status</th><th>Payload</th><th>Gross</th><th>Empty</th><th>Net (<span class="u"></span>)</th>
+        <table class="mt"><thead><tr><th>Delivery no.</th><th>Truck</th><th>Status</th><th>Payload</th><th>Gross</th><th>Empty</th><th>Net (<span class="u"></span>)</th>
           <th>PGI time</th><th>Weighbridge</th><th>Hold</th><th>Discharged</th><th></th></tr></thead><tbody id="sRows"></tbody></table>
       </div>
     </div>
@@ -178,6 +181,27 @@
       <div class="error" id="stowMsg"></div>
     </div>
 
+    <div class="card mt" id="trimCard" style="display:none">
+      <h2>Trimming <span class="st" id="trimPhaseTag"></span></h2>
+      <p class="muted" id="trimHint"></p>
+      <table><thead><tr><th>Hold</th><th>Trimming plan (MT)</th><th>Trimming loaded (MT)</th><th>Left (MT)</th></tr></thead>
+        <tbody id="trimRows"></tbody></table>
+      <div class="actions mt">
+        <button class="btn bad" id="trimStop">Stop loading</button>
+        <button class="btn" id="trimStart">Start trimming (count from zero)</button>
+        <button class="btn light" id="trimSave">Save plan changes</button>
+        <button class="btn light" id="trimNormal">Back to normal loading</button>
+      </div>
+      <div class="error" id="trimMsg"></div>
+    </div>
+
+    <div class="card mt" id="dnCard" style="display:none">
+      <h2>Delivery numbers for older trips</h2>
+      <p class="muted">Trips weighed before v0.7.0 have no delivery number. This gives them numbers in order of their PGI time.</p>
+      <button class="btn light" id="dnCheck">Check and assign</button>
+      <div class="error" id="dnMsg"></div>
+    </div>
+
     <div class="card mt danger" id="closeCard" style="display:none">
       <h2>Close vessel</h2>
       <p class="muted">Use when loading is finished, or to put test data away. The vessel and its trips are kept,
@@ -194,7 +218,7 @@
     <div class="card">
       <div id="disStep1">
         <h2>1. Choose the truck <button class="btn small light" id="disRefresh">Refresh list</button></h2>
-        <table><thead><tr><th></th><th>Truck</th><th>Net (<span class="u"></span>)</th><th>PGI time</th><th></th></tr></thead>
+        <table><thead><tr><th></th><th>Truck</th><th>Delivery no.</th><th>Net (<span class="u"></span>)</th><th>PGI time</th><th></th></tr></thead>
           <tbody id="disRows"></tbody></table>
         <button class="btn mt" id="disNext1">Next</button>
         <div class="error" id="disMsg1"></div>
@@ -299,11 +323,12 @@
   import { requireLogin, logout, logAction } from "./js/session.js";
   import { createUser, listUsers, setActive, changeRole, issueNewPassword, isOnline } from "./js/users.js";
   import { getSettings, saveSettings, shiftEnd, getCurrentVessel, createVessel, updateVessel,
-           listSkips, saveSkip, deleteSkip, skipIsOverdue, saveHolds, closeVessel } from "./js/settings.js";
+           listSkips, saveSkip, deleteSkip, skipIsOverdue, saveHolds, closeVessel, setTrimPhase, saveTrimPlan } from "./js/settings.js";
   import { listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
     from "./js/reports.js";
   import { STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
-           checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge } from "./js/trips.js";
+           checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped,
+           previewBackfill, applyBackfill } from "./js/trips.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
@@ -448,6 +473,8 @@
     $("vBtn").textContent = vessel ? "Save changes" : "Start vessel";
     $("stowCard").style.display = vessel ? "" : "none";
     $("closeCard").style.display = vessel && me.role === "admin" ? "" : "none";
+    $("dnCard").style.display = vessel && me.role === "admin" ? "" : "none";
+    drawTrimCard();
     stowRows = vessel ? Object.entries(vessel.holds || {})
       .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
       .map(([no, h]) => ({ no, targetMt: h.targetKg / 1000, loadedKg: h.loadedKg || 0 })) : [];
@@ -634,9 +661,19 @@
       <div>Remaining<b>${w(remaining)}</b></div>
       <div>Trips<b>${v.tripCount || 0}</b></div>
       <div>Shift<b>${esc(sh.name)} · ${sh.date}</b></div>`;
+    if (v.trimPhase === "trimming") {
+      const plan = Object.values(v.trimPlan || {}).reduce((a, k) => a + k, 0), done = v.trimLoadedKg || 0;
+      $("statusBar").innerHTML += `<div class="trimbox">TRIMMING<b>${wn(done)} / ${w(plan)} · left ${w(plan - done)}</b></div>`;
+    }
     const b = $("trimBanner");
     b.className = "banner";
-    if (remaining <= 0) { b.className = "banner bad"; b.textContent = "Total quantity reached. Check with Shipping before loading more."; }
+    if (loadingStopped(v)) { b.className = "banner bad"; b.textContent = "LOADING STOPPED — draft survey. Wait for Shipping to enter the trimming plan."; }
+    else if (v.trimPhase === "trimming") {
+      const left = Object.values(v.trimPlan || {}).reduce((a, k) => a + k, 0) - (v.trimLoadedKg || 0);
+      b.textContent = left <= 0 ? "Trimming plan complete. Check with Shipping before loading anything else."
+        : `Trimming: load only to the captain's plan. ${w(left)} left.`;
+    }
+    else if (remaining <= 0) { b.className = "banner bad"; b.textContent = "Total quantity reached. Check with Shipping before loading more."; }
     else if (beforeTrim <= 0) b.textContent = "Trimming stage: follow Shipping's instructions for every truck.";
     else if (beforeTrim <= maxFor("skip")) b.textContent = `Trimming starts after about one more truck (${w(beforeTrim)} left). Inform Shipping.`;
     else b.textContent = "";
@@ -819,6 +856,7 @@
     const t = pgiTrip; if (!t) return;
     const gross = toKg($("pGross").value);
     try {
+      if (loadingStopped(liveVessel)) throw new Error("Loading is stopped for the draft survey. Wait for Shipping.");
       const c = carrierWeight(), type = $("tCarrier").value;
       if (c.kg === null) throw new Error(c.info);
       if (!(gross > 0)) throw new Error("Enter the gross weight");
@@ -839,16 +877,20 @@
       const v = liveVessel, after = v.loadedKg + net;
       if (after > v.totalKg &&
           !confirm(`This truck takes the vessel ${w(after - v.totalKg)} over the total quantity. Continue?`)) return;
-      if (after <= v.totalKg && after > v.totalKg - v.trimmingKg && v.loadedKg <= v.totalKg - v.trimmingKg &&
-          !confirm("This truck enters the trimming quantity. Has Shipping approved?")) return;
+      if ((v.trimPhase || "normal") === "normal" && after > v.totalKg - v.trimmingKg &&
+          !confirm("This truck reaches the trimming quantity. Loading will stop after it for the draft survey. Continue?")) return;
+      if (v.trimPhase === "trimming") {
+        const left = Object.values(v.trimPlan || {}).reduce((a, k) => a + k, 0) - (v.trimLoadedKg || 0);
+        if (net > left && !confirm(`This truck is ${w(net - left)} over what is left in the trimming plan (${w(Math.max(0, left))}). Has Shipping approved?`)) return;
+      }
       const payload = { carrierType: type, skipNo: c.skip?.no || "", carrierKg: c.kg };
       const label = carrierLabel(payload);
       if (!confirm(`Confirm Digital PGI\n\nTruck: ${t.truckNo}\nPayload: ${label}${c.kg ? " (" + w(c.kg) + ")" : ""}\nGross: ${w(gross)}\nNet: ${w(net)}`)) return;
       $("pgiBtn").disabled = true;
-      const done = await pgi(t, gross, payload, override);
+      const res = await pgi(t, gross, payload, override), done = res.net;
       closePgi();
-      const saved = { ...t, ...payload, grossKg: gross, netKg: done, pgiByName: me.name };
-      const choice = await choose(`PGI saved — ${t.truckNo}`, `Net ${w(done)}. You can print the ticket now or later from Tracking or Reports.`,
+      const saved = { ...t, ...payload, grossKg: gross, netKg: done, pgiByName: me.name, deliveryNo: res.dn, trimming: res.trimming };
+      const choice = await choose(`PGI saved — ${res.dn}`, `${t.truckNo}${res.trimming ? " (trimming)" : ""}, net ${w(done)}. You can print the ticket now or later from Tracking or Reports.`,
                                   [["print", "Print ticket"], ["close", "Save only"]]);
       if (choice === "print") printTicket(saved, liveVessel);
     } catch (ex) { msg.textContent = ex.message; }
@@ -864,8 +906,9 @@
     if (!win) { alert("Allow pop-ups for this site to print tickets."); return; }
     win.document.write(`<html><head><title>Ticket ${esc(t.truckNo)}</title>
       <style>body{font-family:Arial;padding:16px;font-size:14px}h2{margin:0 0 4px}td{padding:4px 0}td:last-child{text-align:right;font-weight:bold}table{width:100%;border-collapse:collapse}.l{border-top:1px dashed #000}.rp{font-size:12px;border:1px solid #000;display:inline-block;padding:1px 6px;margin-left:6px}</style></head>
-      <body><h2>PGI Ticket${reprint ? '<span class="rp">COPY</span>' : ""}</h2><div>${esc(vessel?.name || "")} — ${esc(vessel?.cargo || "")}</div><br>
+      <body><h2>PGI Ticket${reprint ? '<span class="rp">COPY</span>' : ""}</h2>${t.trimming ? '<div><b>TRIMMING</b></div>' : ""}<div>${esc(vessel?.name || "")} — ${esc(vessel?.cargo || "")}</div><br>
       <table>
+        <tr><td>Delivery no.</td><td>${esc(t.deliveryNo || "—")}</td></tr>
         <tr><td>Truck</td><td>${esc(t.truckNo)}</td></tr>
         <tr><td>Skip / container</td><td>${esc(carrierLabel(t))}</td></tr>
         <tr class="l"><td>Gross</td><td>${t.grossKg.toLocaleString()} KG</td></tr>
@@ -878,7 +921,7 @@
         ${reprint ? `<tr><td>Reprinted by</td><td>${esc(me.name)}, ${new Date().toLocaleString("en-GB")}</td></tr>` : ""}
       </table><script>window.onload=()=>{window.print();}<\/script></body></html>`);
     win.document.close();
-    if (reprint) logAction("reprint ticket", t.truckNo);
+    if (reprint) logAction("reprint ticket", `${t.deliveryNo || ""} ${t.truckNo}`);
   }
 
   // ---- Tracking (everyone) ----
@@ -897,7 +940,8 @@
     $("trackRows").innerHTML = list.length ? list.map(t => `
       <tr class="${rowClass(t)} ${late(t) ? "r-late" : ""}">
         <td><b>${esc(t.truckNo)}</b></td>
-        <td>${statusTag(t)}${t.held ? `<div class="muted" style="font-size:12px">${esc(t.holdReason || "")} — ${esc(t.heldBy || "")}</div>` : ""}</td>
+        <td>${statusTag(t)}${t.trimming ? ' <span class="st trim">TRIM</span>' : ""}${t.held ? `<div class="muted" style="font-size:12px">${esc(t.holdReason || "")} — ${esc(t.heldBy || "")}</div>` : ""}</td>
+        <td>${esc(t.deliveryNo || "—")}</td>
         <td>${esc(carrierLabel(t))}</td>
         <td>${t.netKg ? wn(t.netKg) : "—"}</td>
         <td>${esc(t.holdNo || "—")}</td>
@@ -909,7 +953,7 @@
               : `<button class="btn small light" data-hold="${t.id}">Hold</button>`) : ""}
           ${canDelete ? `<button class="btn small bad" data-tdel="${t.id}">Delete</button>` : ""}
         </td>
-      </tr>`).join("") : `<tr><td colspan="7" class="muted">No trucks in the system.</td></tr>`;
+      </tr>`).join("") : `<tr><td colspan="8" class="muted">No trucks in the system.</td></tr>`;
   }
   $("trackRows").addEventListener("click", async (e) => {
     const ds = e.target.dataset;
@@ -940,6 +984,67 @@
       location.reload();
     } catch (ex) { msg.textContent = ex.message; }
   };
+
+  $("dnCheck").onclick = async () => {
+    const msg = $("dnMsg"); msg.className = "error"; msg.textContent = "Checking…";
+    try {
+      const p = await previewBackfill(vessel.id);
+      if (!p.missing.length) { msg.className = "error ok"; msg.textContent = "All weighed trips already have a delivery number."; return; }
+      const last = p.next + p.missing.length - 1;
+      let text = `${p.missing.length} trips have no delivery number.\n\nThey will get DN-${p.next} to DN-${last}, in order of PGI time ` +
+        `(first: ${p.missing[0].truckNo}, ${dt(p.missing[0].pgiAt)}).`;
+      if (p.numbered.length) text += `\n\nNote: ${p.numbered.length} trips already have numbers. The older trips will get higher numbers than them, ` +
+        `even though they were weighed earlier.`;
+      text += "\n\nThis can't be undone. Continue?";
+      if (!confirm(text)) { msg.textContent = ""; return; }
+      const r = await applyBackfill(p.missing);
+      msg.className = "error ok"; msg.textContent = `Done: DN-${r.first} to DN-${r.last}.`;
+    } catch (ex) { msg.textContent = ex.message; }
+  };
+
+  // ---- Trimming plan (shipping + admin) ----
+  function drawTrimCard() {
+    $("trimCard").style.display = vessel ? "" : "none";
+    if (!vessel) return;
+    const phase = vessel.trimPhase || "normal", stopped = loadingStopped(vessel);
+    const tag = $("trimPhaseTag");
+    tag.textContent = stopped ? "Loading stopped" : phase === "trimming" ? "Trimming" : "Normal loading";
+    tag.className = "st " + (stopped ? "late" : phase === "trimming" ? "held" : "loaded");
+    $("trimHint").textContent = phase === "trimming"
+      ? "Loading follows the captain's plan below. Change it after another draft survey, or start again from zero."
+      : `Loading stops automatically at ${mt(vessel.totalKg - vessel.trimmingKg)} MT (total minus trimming). ` +
+        "After the draft survey, enter the captain's quantity for each hold and press Start trimming.";
+    const holds = Object.keys(vessel.holds || {}).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    $("trimRows").innerHTML = holds.length ? holds.map(no => {
+      const plan = vessel.trimPlan?.[no] || 0, done = vessel.holds[no].trimKg || 0;
+      return `<tr><td><b>${esc(no)}</b></td>
+        <td><input data-tp="${esc(no)}" type="number" step="0.001" min="0" value="${plan ? plan / 1000 : ""}" style="width:120px"></td>
+        <td>${phase === "trimming" ? mt(done) : "—"}</td><td>${phase === "trimming" && plan ? mt(plan - done) : "—"}</td></tr>`;
+    }).join("") : `<tr><td colspan="4" class="muted">Add the holds in the stowage plan first.</td></tr>`;
+    $("trimStop").style.display = stopped ? "none" : "";
+    $("trimSave").style.display = phase === "trimming" ? "" : "none";
+    $("trimNormal").style.display = phase === "normal" && !stopped ? "none" : "";
+  }
+  const trimPlanInput = () => {
+    const plan = {};
+    document.querySelectorAll("[data-tp]").forEach(x => plan[x.dataset.tp] = x.value.trim());
+    return plan;
+  };
+  const trimAct = async (fn, question) => {
+    const msg = $("trimMsg"); msg.className = "error"; msg.textContent = "";
+    try {
+      if (!confirm(question)) return;
+      await fn();
+      await renderVessel();
+      msg.className = "error ok"; msg.textContent = "Saved.";
+    } catch (ex) { msg.textContent = ex.message; }
+  };
+  $("trimStop").onclick = () => trimAct(() => setTrimPhase(vessel, "stopped"), "Stop loading now? The weighbridge won't be able to do PGI until you restart.");
+  $("trimStart").onclick = () => trimAct(() => saveTrimPlan(vessel, trimPlanInput(), true),
+    "Start trimming with this plan? Trimming counts start from zero and loading restarts.");
+  $("trimSave").onclick = () => trimAct(() => saveTrimPlan(vessel, trimPlanInput(), false), "Save the changes to the trimming plan? Counts are kept.");
+  $("trimNormal").onclick = () => trimAct(() => setTrimPhase(vessel, "normal"),
+    "Go back to normal loading? Use this only if the stop was a mistake. Loading will stop again if the trimming quantity is reached.");
 
   // ---- Stowage plan (shipping + admin) ----
   let stowRows = [];
@@ -988,12 +1093,22 @@
   // ---- Holds board (tracking + discharge) ----
   const holdList = () => Object.entries(liveVessel?.holds || {})
     .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
-    .map(([no, h]) => ({ no, targetKg: h.targetKg, loadedKg: h.loadedKg || 0, remKg: h.targetKg - (h.loadedKg || 0) }));
+    .map(([no, h]) => {
+      const trimOn = liveVessel?.trimPhase === "trimming", tp = trimOn ? (liveVessel.trimPlan?.[no] || 0) : 0;
+      return { no, targetKg: h.targetKg, loadedKg: h.loadedKg || 0, remKg: h.targetKg - (h.loadedKg || 0),
+               trimOn, trimPlan: tp, trimKg: h.trimKg || 0, trimLeft: tp - (h.trimKg || 0) };
+    });
   function holdCard(h, selectable, selected, truckNet) {
     const pct = h.targetKg ? Math.min(100, Math.round(h.loadedKg / h.targetKg * 100)) : 0;
-    const over = truckNet && truckNet > h.remKg;
-    return `<div class="hold ${selected ? "sel" : ""} ${h.remKg <= 0 ? "full" : ""}" ${selectable ? `data-hold="${esc(h.no)}"` : ""}>
+    const over = !h.trimOn && truckNet && truckNet > h.remKg;
+    const offPlan = h.trimOn && !h.trimPlan;
+    const trimOver = h.trimOn && h.trimPlan && truckNet && truckNet > h.trimLeft;
+    return `<div class="hold ${selected ? "sel" : ""} ${h.remKg <= 0 || offPlan ? "full" : ""}" ${selectable ? `data-hold="${esc(h.no)}"` : ""}>
       <div class="hn">Hold ${esc(h.no)}</div>
+      ${h.trimOn ? (h.trimPlan
+        ? `<div class="trimline">Trimming: ${wn(h.trimKg)} / ${w(h.trimPlan)}<br>Left: ${w(h.trimLeft)}</div>`
+        : `<div class="hv">Not in trimming plan</div>`) : ""}
+      ${trimOver ? `<div class="hv warn">This truck is ${w(truckNet - h.trimLeft)} over the trimming plan</div>` : ""}
       <div class="bar"><i style="width:${pct}%"></i></div>
       <div class="hv">${wn(h.loadedKg)} / ${w(h.targetKg)}</div>
       <div class="hv ${h.remKg <= 0 ? "bad" : ""}">Remaining: ${w(h.remKg)}</div>
@@ -1015,11 +1130,12 @@
     $("disRows").innerHTML = list.length ? list.map(t => `
       <tr class="${t.held ? "r-held" : "r-loaded"} ${t.id === disTripId ? "sel" : ""}" ${t.held ? "" : `data-trip="${t.id}"`} style="cursor:${t.held ? "not-allowed" : "pointer"}">
         <td><input type="radio" name="disPick" ${t.id === disTripId ? "checked" : ""} ${t.held ? "disabled" : ""}></td>
-        <td><b>${esc(t.truckNo)}</b></td>
+        <td><b>${esc(t.truckNo)}</b>${t.trimming ? ' <span class="st trim">TRIM</span>' : ""}</td>
+        <td>${esc(t.deliveryNo || "")}</td>
         <td>${wn(t.netKg)}</td>
         <td>${fmtTime(t.pgiAt)}</td>
         <td>${t.held ? `<span class="st held">On hold</span> <span class="muted">${esc(t.holdReason || "")}</span>` : ""}</td>
-      </tr>`).join("") : `<tr><td colspan="5" class="muted">No loaded trucks waiting.</td></tr>`;
+      </tr>`).join("") : `<tr><td colspan="6" class="muted">No loaded trucks waiting.</td></tr>`;
   }
   function showDisStep(n) {
     $("disStep1").style.display = n === 1 ? "" : "none";
@@ -1057,7 +1173,10 @@
     if (!disHold) { msg.textContent = "Choose a hold first."; return; }
     const h = holdList().find(x => x.no === disHold);
     let text = `Discharge truck ${t.truckNo} (${w(t.netKg)}) into Hold ${disHold}?`;
-    if (h && t.netKg > h.remKg) text += `\n\nWarning: Hold ${disHold} has ${w(Math.max(0, h.remKg))} left. This goes ${w(t.netKg - h.remKg)} over its target.`;
+    if (h && h.trimOn) {
+      if (!h.trimPlan) text += `\n\nWarning: Hold ${disHold} is NOT in the captain's trimming plan.`;
+      else if (t.netKg > h.trimLeft) text += `\n\nWarning: Hold ${disHold} has ${w(Math.max(0, h.trimLeft))} left in the trimming plan. This goes ${w(t.netKg - h.trimLeft)} over.`;
+    } else if (h && t.netKg > h.remKg) text += `\n\nWarning: Hold ${disHold} has ${w(Math.max(0, h.remKg))} left. This goes ${w(t.netKg - h.remKg)} over its target.`;
     if (!confirm(text)) return;
     $("disNext2").disabled = true;
     try {
@@ -1163,6 +1282,7 @@
         </tbody></table></div>
       ${rep.pending.length ? `<p class="mt"><b>Loaded, not yet discharged at end of shift:</b> ${rep.pending.length} trucks, ${mt(rep.pending.reduce((a, t) => a + t.netKg, 0))} MT
         (${rep.pending.map(t => esc(t.truckNo)).join(", ")})</p>` : ""}
+      ${trimSummaryHtml("rep")}
       <div class="actions mt">
         ${canNote ? `<button class="btn light" id="rSaveNotes">Save remarks</button>` : ""}
         <button class="btn" id="rPrint">Print / PDF</button>
@@ -1170,10 +1290,10 @@
       </div>
       <div class="error" id="rMsg"></div>
       <h3 class="mt">Trucks discharged in this shift (${list.length})</h3>
-      <div style="overflow-x:auto"><table><thead><tr><th>Truck</th><th>Payload</th><th>Net (MT)</th><th>Hold</th><th>PGI</th><th>Discharged</th><th>By</th></tr></thead>
-        <tbody>${list.map(t => `<tr><td>${esc(t.truckNo)}</td><td>${payloadName(t)} ${esc(t.skipNo || "")}</td><td>${mt(t.netKg)}</td>
-          <td>${esc(t.holdNo)}</td><td>${dt(t.pgiAt)}</td><td>${dt(t.dischargedAt)}</td><td>${esc(t.dischargedByName || "")}</td></tr>`).join("")
-          || `<tr><td colspan="7" class="muted">None</td></tr>`}</tbody></table></div>`;
+      <div style="overflow-x:auto"><table><thead><tr><th>Delivery no.</th><th>Truck</th><th>Payload</th><th>Net (MT)</th><th>Hold</th><th>Trimming</th><th>PGI</th><th>Discharged</th><th>By</th></tr></thead>
+        <tbody>${list.map(t => `<tr><td>${esc(t.deliveryNo || "")}</td><td>${esc(t.truckNo)}</td><td>${payloadName(t)} ${esc(t.skipNo || "")}</td><td>${mt(t.netKg)}</td>
+          <td>${esc(t.holdNo)}</td><td>${t.trimming ? '<span class="st trim">TRIM</span>' : ""}</td><td>${dt(t.pgiAt)}</td><td>${dt(t.dischargedAt)}</td><td>${esc(t.dischargedByName || "")}</td></tr>`).join("")
+          || `<tr><td colspan="9" class="muted">None</td></tr>`}</tbody></table></div>`;
     $("rPrint").onclick = printShiftReport;
     $("rCsv").onclick = csvShiftReport;
     if (canNote) $("rSaveNotes").onclick = async () => {
@@ -1185,6 +1305,25 @@
         $("rMsg").className = "error ok"; $("rMsg").textContent = "Remarks saved.";
       } catch (ex) { $("rMsg").className = "error"; $("rMsg").textContent = ex.message; }
     };
+  }
+
+  // Trimming per hold up to the end of the shift (trucks marked as trimming, by discharge time).
+  function trimSummaryHtml(cls) {
+    const { vessel, range } = repShift;
+    const plan = vessel.trimPlan || {};
+    const end = range.end.getTime();
+    const done = {};
+    repTrips.forEach(t => {
+      if (t.trimming && t.status === "discharged" && t.dischargedAt && t.dischargedAt.toMillis() < end)
+        done[t.holdNo] = (done[t.holdNo] || 0) + t.netKg;
+    });
+    const holds = [...new Set([...Object.keys(plan), ...Object.keys(done)])].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    if (!holds.length) return "";
+    const tp = holds.reduce((a, n) => a + (plan[n] || 0), 0), td = holds.reduce((a, n) => a + (done[n] || 0), 0);
+    return `<h3 style="margin:14px 0 6px">TRIMMING</h3><table class="${cls}" style="width:auto;min-width:50%">
+      <thead><tr><th>Hold</th><th>Plan (MT)</th><th>Loaded (MT)</th><th>Left (MT)</th></tr></thead><tbody>
+      ${holds.map(n => `<tr><td>${esc(n)}</td><td>${plan[n] ? mt(plan[n]) : "—"}</td><td>${mt(done[n] || 0)}</td><td>${plan[n] ? mt(plan[n] - (done[n] || 0)) : "—"}</td></tr>`).join("")}
+      <tr class="tot"><td>TOTAL</td><td>${mt(tp)}</td><td>${mt(td)}</td><td>${mt(tp - td)}</td></tr></tbody></table>`;
   }
 
   function currentNotes() {
@@ -1235,6 +1374,7 @@
           <td>${mt(target)}</td><td>${mt(target - sum.totKg)}</td><td></td></tr>
       </tbody></table>
       ${rep.pending.length ? `<p>Loaded, not yet discharged at end of shift: ${rep.pending.length} trucks, ${mt(rep.pending.reduce((a, t) => a + t.netKg, 0))} MT</p>` : ""}
+      ${trimSummaryHtml("r")}
       <div class="foot"><span>Printed by ${esc(me.name)} — ${new Date().toLocaleString("en-GB")}</span><span>PGI System ${APP_VERSION}</span></div>
       <script>window.onload = () => window.print();<\/script></body></html>`);
     win.document.close();
@@ -1245,8 +1385,8 @@
     const notes = currentNotes();
     const rows = shiftReportRows().map(r => [r.no, r.label, r.c.count, mt(r.c.kg), r.c.totCount, mt(r.c.totKg),
       r.first ? mt(r.target) : "", r.first ? mt(r.balance) : "", r.first ? notes[r.no] || "" : ""]);
-    rows.push([], ["Truck", "Payload", "Net (MT)", "Hold", "PGI", "Discharged", "By"]);
-    list.forEach(t => rows.push([t.truckNo, `${payloadName(t)} ${t.skipNo || ""}`.trim(), mt(t.netKg), t.holdNo, dt(t.pgiAt), dt(t.dischargedAt), t.dischargedByName || ""]));
+    rows.push([], ["Delivery no.", "Trimming", "Truck", "Payload", "Net (MT)", "Hold", "PGI", "Discharged", "By"]);
+    list.forEach(t => rows.push([t.deliveryNo || "", t.trimming ? "Yes" : "No", t.truckNo, `${payloadName(t)} ${t.skipNo || ""}`.trim(), mt(t.netKg), t.holdNo, dt(t.pgiAt), dt(t.dischargedAt), t.dischargedByName || ""]));
     downloadCsv(`Loading report ${vessel.name} ${date} ${shift}.csv`,
       ["Hold", "Cargo", "Total skips/cnt", "Weight (MT)", "Grand total skips/cnt", "Grand total weight (MT)", "Stowage (MT)", "Balance to load (MT)", "Remarks"], rows);
   }
@@ -1258,18 +1398,21 @@
     const from = $("sFrom").value ? new Date($("sFrom").value).getTime() : -Infinity;
     const to = $("sTo").value ? new Date($("sTo").value).getTime() : Infinity;
     const truck = cleanTruckNo($("sTruck").value), hold = $("sHold").value.trim().toUpperCase();
+    const dnq = $("sDn").value.trim().toUpperCase().replace(/^DN-?/, ""), trimOnly = $("sTrim").checked;
     searchRes = repTrips.filter(t => {
       const p = t.pgiAt ? t.pgiAt.toMillis() : null;
-      return p !== null && p >= from && p <= to && (!truck || t.truckNo.includes(truck)) && (!hold || t.holdNo === hold);
+      return p !== null && p >= from && p <= to && (!truck || t.truckNo.includes(truck)) && (!hold || t.holdNo === hold)
+        && (!dnq || (t.deliveryNo || "").replace("DN-", "") === dnq) && (!trimOnly || t.trimming);
     }).sort((a, b) => a.pgiAt.toMillis() - b.pgiAt.toMillis());
     const tot = searchRes.reduce((a, t) => a + t.netKg, 0);
     $("sSum").textContent = `${searchRes.length} trips · net ${w(tot)}`;
     $("sRows").innerHTML = searchRes.map(t => `<tr class="r-${t.status}">
+      <td>${esc(t.deliveryNo || "—")}${t.trimming ? ' <span class="st trim">TRIM</span>' : ""}</td>
       <td><b>${esc(t.truckNo)}</b></td><td>${STATUS[t.status]}</td><td>${payloadName(t)} ${esc(t.skipNo || "")}</td>
       <td>${wn(t.grossKg)}</td><td>${wn(t.emptyKg)}</td><td>${wn(t.netKg)}</td><td>${dt(t.pgiAt)}</td>
       <td>${esc(t.pgiByName || "")}</td><td>${esc(t.holdNo || "—")}</td><td>${dt(t.dischargedAt)}</td>
       <td>${me.role !== "visitor" ? `<button class="btn small light" data-stik="${t.id}">Ticket</button>` : ""}</td></tr>`).join("")
-      || `<tr><td colspan="11" class="muted">No trips match.</td></tr>`;
+      || `<tr><td colspan="12" class="muted">No trips match.</td></tr>`;
   };
   $("sRows").addEventListener("click", (e) => {
     const t = searchRes.find(x => x.id === e.target.dataset.stik);
@@ -1279,9 +1422,9 @@
     if (!searchRes.length) { alert("Run a search first."); return; }
     const v = repVessels.find(x => x.id === repTripsFor);
     downloadCsv(`Trips ${v?.name || ""}.csv`,
-      ["Vessel", "Cargo", "Truck", "Status", "Payload", "Skip no", "Gross (KG)", "Truck empty (KG)", "Payload (KG)", "Net (KG)", "Net (MT)",
+      ["Delivery no.", "Trimming", "Vessel", "Cargo", "Truck", "Status", "Payload", "Skip no", "Gross (KG)", "Truck empty (KG)", "Payload (KG)", "Net (KG)", "Net (MT)",
        "PGI time", "Weighbridge", "Hold", "Discharged", "Stevedore", "Over-limit approval"],
-      searchRes.map(t => [v?.name, v?.cargo, t.truckNo, STATUS[t.status], payloadName(t), t.skipNo, t.grossKg, t.emptyKg, t.carrierKg, t.netKg,
+      searchRes.map(t => [t.deliveryNo || "", t.trimming ? "Yes" : "No", v?.name, v?.cargo, t.truckNo, STATUS[t.status], payloadName(t), t.skipNo, t.grossKg, t.emptyKg, t.carrierKg, t.netKg,
         mt(t.netKg), dt(t.pgiAt), t.pgiByName, t.holdNo, dt(t.dischargedAt), t.dischargedByName, t.overrideBy ? `${t.overrideBy}: ${t.overrideReason}` : ""]));
   };
 
@@ -1301,6 +1444,46 @@
       msg.textContent = (ex.code || "").includes("invalid-credential") ? "Current password is wrong" : ex.message;
     }
   });
+
+  // ---- Auto update: compare with the published version every 2 minutes ----
+  // Reads a tiny file from GitHub (not Firebase), so it costs no database quota.
+  let updPending = null, updTimer = null;
+  function isBusy() {
+    if (document.querySelector("dialog[open]")) return true;
+    if ($("pgiBox").style.display !== "none" || $("disStep2").style.display !== "none") return true;
+    if ($("tNo").value || $("tEmpty").value) return true;
+    const a = document.activeElement;
+    return !!(a && ["INPUT", "TEXTAREA", "SELECT"].includes(a.tagName) && a.value);
+  }
+  async function checkUpdate() {
+    try {
+      const r = await fetch("js/version.js?t=" + Date.now(), { cache: "no-store" });
+      const m = (await r.text()).match(/APP_VERSION\s*=\s*"([^"]+)"/);
+      if (m && m[1] !== APP_VERSION) updPending = m[1];
+    } catch (e) { /* offline: try again next time */ }
+    if (updPending && !updTimer) startUpdateCountdown();
+  }
+  function startUpdateCountdown() {
+    let left = 30;
+    const b = $("updBanner"); b.style.display = "";
+    // Already reloaded once for this version but the browser kept old files: ask for Ctrl+F5 instead of looping.
+    let tried = null;
+    try { tried = sessionStorage.getItem("pgi.updTo"); } catch (e) {}
+    if (tried === updPending) {
+      b.textContent = `New version ${updPending} is ready. Press Ctrl+F5 to load it.`;
+      return;
+    }
+    updTimer = setInterval(() => {
+      if (isBusy()) { b.textContent = `New version ${updPending} is ready. The page will refresh when you finish what you are doing.`; left = 30; return; }
+      b.textContent = `New version ${updPending} is ready. Refreshing in ${left} seconds…`;
+      if (--left < 0) {
+        try { sessionStorage.setItem("pgi.updTo", updPending); } catch (e) {}
+        location.reload();
+      }
+    }, 1000);
+  }
+  setInterval(checkUpdate, 2 * 60 * 1000);
+  setTimeout(checkUpdate, 15000);
 
   show("home");
 </script>
