@@ -88,10 +88,18 @@ export function requireLogin(allowedRoles = null) {
   });
 }
 
+// "Online" marker. Every ping is a database write (and the free plan allows 20,000 a day),
+// so it runs every 5 minutes and only while the page is actually on screen.
 function startPresence(uid) {
-  const ping = () => updateDoc(doc(db, "users", uid), { lastSeen: serverTimestamp() }).catch(() => {});
+  let last = 0;
+  const ping = () => {
+    if (document.visibilityState !== "visible" || Date.now() - last < 4.5 * 60 * 1000) return;
+    last = Date.now();
+    updateDoc(doc(db, "users", uid), { lastSeen: serverTimestamp() }).catch(() => {});
+  };
   ping();
   setInterval(ping, 60 * 1000);
+  document.addEventListener("visibilitychange", ping);
 }
 
 function startIdleTimer(minutes) {
