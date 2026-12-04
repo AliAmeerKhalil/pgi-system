@@ -282,3 +282,47 @@ export async function applyBackfill(missing) {
   await logAction("backfill delivery numbers", `${missing.length} trips: DN-${first} to DN-${first + missing.length - 1}`);
   return { first, last: first + missing.length - 1 };
 }
+
+// ---- Admin: enter a complete trip that never went through the system (e.g. during an outage).
+// Creates it already discharged, with its real PGI and discharge times, and updates the totals.
+export async function manualTrip(vessel, f) {
+  const me = window.__profile;
+  checkLateTime(f.pgiAt); checkLateTime(f.disAt);
+  if (f.disAt < f.pgiAt) throw new Error("Discharge time can't be before the PGI time");
+  const truckNo = cleanTruckNo(f.truckNo);
+  if (!/^[A-Z0-9-]{1,12}$/.test(truckNo)) throw new Error("Truck number: letters, numbers or - only");
+  const net = f.grossKg - f.emptyKg - f.carrierKg;
+  if (!(f.emptyKg > 0)) throw new Error("Enter the truck's empty weight");
+  if (net <= 0) throw new Error("Net weight is zero or less. Check the weights.");
+  const tripRef = doc(collection(db, "trips"));
+  const vesselRef = doc(db, "vessels", vessel.id);
+  const counterRef = doc(db, "counters", "deliveryNo");
+  let dn = "";
+  await runTransaction(db, async (tx) => {
+    const v = await tx.get(vesselRef), c = await tx.get(counterRef);
+    const vd = v.data(), holds = vd.holds || {};
+    if (!holds[f.holdNo]) throw new Error(`Hold ${f.holdNo} is not in the stowage plan`);
+    const next = c.exists() ? c.data().next : 100001;
+    dn = "DN-" + next;
+    tx.set(counterRef, { next: next + 1 });
+    tx.set(tripRef, {
+      vesselId: vessel.id, truckNo, emptyKg: f.emptyKg, tareDay: "", status: "discharged",
+      carrierType: f.carrierType, skipNo: f.skipNo || "", carrierKg: f.carrierKg,
+      grossKg: f.grossKg, netKg: net, deliveryNo: dn, trimming: !!f.trimming,
+      inAt: Timestamp.fromDate(f.pgiAt), inBy: auth.currentUser.uid, inByName: me.name,
+      pgiAt: Timestamp.fromDate(f.pgiAt), pgiBy: auth.currentUser.uid, pgiByName: me.name,
+      holdNo: f.holdNo, dischargedAt: Timestamp.fromDate(f.disAt), dischargedBy: auth.currentUser.uid, dischargedByName: me.name,
+      manualEntry: true, lateEntry: true, lateDischarge: true,
+      lateEntryEnteredAt: serverTimestamp(), lateEntryEnteredBy: me.name
+    });
+    const h = holds[f.holdNo];
+    tx.update(vesselRef, {
+      loadedKg: (vd.loadedKg || 0) + net, tripCount: (vd.tripCount || 0) + 1,
+      ...(f.trimming ? { trimLoadedKg: (vd.trimLoadedKg || 0) + net, [`holds.${f.holdNo}.trimKg`]: (h.trimKg || 0) + net } : {}),
+      [`holds.${f.holdNo}.loadedKg`]: (h.loadedKg || 0) + net,
+      ...(h.open ? { [`holds.${f.holdNo}.openLoadedKg`]: (h.openLoadedKg || 0) + net } : {})
+    });
+  });
+  await logAction("manual trip", `${dn} | ${truckNo} | net ${net} kg | hold ${f.holdNo} | PGI ${f.pgiAt.toLocaleString("en-GB")} | discharged ${f.disAt.toLocaleString("en-GB")}`);
+  return { dn, net };
+}

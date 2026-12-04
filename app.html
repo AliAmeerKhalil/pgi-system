@@ -87,6 +87,32 @@
     </div>
   </section>
 
+  <!-- Admin: manual entry of a complete trip (shown inside the Weighbridge tab) -->
+  <section class="section" id="sec-manual">
+    <div class="card latebox on">
+      <h2>Manual entry — complete trip (admin)</h2>
+      <p class="muted">For trucks that were loaded and discharged while the system was unavailable. Each entry is saved as discharged,
+        with its real PGI and discharge times, and is marked LATE. Enter them in time order.</p>
+      <div class="grid">
+        <div><label>Truck number</label><input id="mTruck" autocomplete="off"></div>
+        <div><label>Truck empty weight (<span class="u"></span>)</label><input id="mEmpty" type="number" step="any" min="0"></div>
+        <div><label>Payload</label><select id="mCarrier"><option value="skip">Skip</option><option value="container">Container</option><option value="none">None</option></select></div>
+        <div id="mSkipWrap"><label>Skip number</label><input id="mSkip" autocomplete="off"></div>
+        <div><label>Gross weight (<span class="u"></span>)</label><input id="mGross" type="number" step="any" min="0"></div>
+        <div><label>PGI date and time</label><input id="mPgiAt" type="datetime-local"></div>
+        <div><label>Hold</label><select id="mHold"></select></div>
+        <div><label>Discharge date and time</label><input id="mDisAt" type="datetime-local"></div>
+        <div><label style="display:flex;gap:6px;align-items:center;color:var(--ink);margin-top:28px"><input type="checkbox" id="mTrim" style="width:auto"> Trimming truck</label></div>
+      </div>
+      <div class="net" id="mNet">Net: —</div>
+      <div class="hint" id="mInfo"></div>
+      <button class="btn mt" id="mSave">Save trip</button>
+      <div class="error" id="mMsg"></div>
+      <h3 class="mt">Entered in this session</h3>
+      <table><thead><tr><th>Delivery no.</th><th>Truck</th><th>Net</th><th>Hold</th><th>PGI</th><th>Discharged</th></tr></thead><tbody id="mRows"></tbody></table>
+    </div>
+  </section>
+
   <!-- Everyone: live tracking -->
   <section class="section" id="sec-track">
     <div class="card">
@@ -361,7 +387,7 @@
            stepOpenPlan, openStep } from "./js/settings.js";
   import { listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
     from "./js/reports.js";
-  import { STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
+  import { manualTrip, STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
            checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped,
            previewBackfill, applyBackfill } from "./js/trips.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
@@ -379,6 +405,7 @@
   // Menu depends on level.
   const tabs = [["home", "Home"]];
   if (["admin", "weighbridge"].includes(me.role)) tabs.push(["weigh", "Weighbridge"]);
+  if (me.role === "admin") tabs.push(["manual", "Manual entry"]);
   if (["admin", "shipping", "stevedore"].includes(me.role)) tabs.push(["dis", "Discharge"]);
   tabs.push(["track", "Tracking"], ["rep", "Reports"]);
   if (["admin", "shipping"].includes(me.role)) tabs.push(["seq", "Sequence"], ["vessel", "Vessel"]);
@@ -393,13 +420,13 @@
     if (k === "settings") renderSettings();
     if (k === "home") renderHome();
     if (k === "rep") openReports();
-    const live = k === "weigh" || k === "track" || k === "dis" || k === "seq";
+    const live = k === "weigh" || k === "track" || k === "dis" || k === "seq" || k === "manual";
     $("lateBox").style.display = me.role === "admin" && (k === "weigh" || k === "dis") ? "" : "none";
     if (k === "seq") seqDraft = null;
     $("statusBar").style.display = live && liveVessel ? "" : "none";
     $("trimBanner").style.display = live && liveVessel && $("trimBanner").textContent ? "" : "none";
     drawSeqBanner();
-    if (live) startLive().then(() => { drawSeq(); drawSeqBanner(); });
+    if (live) startLive().then(() => { drawSeq(); drawSeqBanner(); if (k === "manual") drawManual(); });
   };
   $("nav").onclick = (e) => e.target.dataset.k && show(e.target.dataset.k);
 
@@ -646,6 +673,58 @@
     if (!v) throw new Error("Late entry is on: enter the actual date and time first");
     return new Date(v);
   }
+
+  // ---- Manual entry of a complete trip (admin) ----
+  function manualCarrier() {
+    const type = $("mCarrier").value, st = liveSettings;
+    if (type === "none") return { kg: 0 };
+    if (type === "container") return { kg: st.containerDefaultKg };
+    if (st.skipMode === "default") return { kg: st.skipDefaultKg };
+    const no = $("mSkip").value.trim().toUpperCase();
+    const k = liveSkips.find(x => x.no === no);
+    return k ? { kg: k.weightKg, no } : { kg: null, info: no ? `Skip ${no} is not registered` : "Enter the skip number" };
+  }
+  function drawManual() {
+    if (!liveVessel || !liveSettings) return;
+    const holds = Object.keys(liveVessel.holds || {}).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const cur = $("mHold").value;
+    $("mHold").innerHTML = holds.map(n => `<option ${n === cur ? "selected" : ""}>${esc(n)}</option>`).join("");
+    $("mSkipWrap").style.display = $("mCarrier").value === "skip" && liveSettings.skipMode === "number" ? "" : "none";
+    const c = manualCarrier();
+    const g = $("mGross").value ? toKg($("mGross").value) : 0, e = $("mEmpty").value ? toKg($("mEmpty").value) : 0;
+    const n = g && e && c.kg !== null ? g - e - c.kg : null;
+    const max = maxFor($("mCarrier").value);
+    $("mNet").className = "net" + (n !== null && (n <= 0 || n > max) ? " over" : "");
+    $("mNet").textContent = n === null ? "Net: —" : `Net: ${w(n)}${n > max ? " — over the limit" : ""}`;
+    $("mInfo").textContent = c.info || (c.kg ? `Payload weight: ${w(c.kg)}` : "");
+  }
+  ["mCarrier", "mSkip", "mGross", "mEmpty"].forEach(id => $(id).addEventListener("input", drawManual));
+  $("mCarrier").addEventListener("change", drawManual);
+  $("mPgiAt").addEventListener("change", () => { if (!$("mDisAt").value) $("mDisAt").value = $("mPgiAt").value; });
+  $("mSave").onclick = async () => {
+    const msg = $("mMsg"); msg.className = "error"; msg.textContent = "";
+    try {
+      const c = manualCarrier();
+      if (c.kg === null) throw new Error(c.info);
+      if (!$("mPgiAt").value || !$("mDisAt").value) throw new Error("Enter the PGI and discharge times");
+      const f = { truckNo: $("mTruck").value, emptyKg: toKg($("mEmpty").value), grossKg: toKg($("mGross").value),
+                  carrierType: $("mCarrier").value, skipNo: c.no || "", carrierKg: c.kg, holdNo: $("mHold").value,
+                  pgiAt: new Date($("mPgiAt").value), disAt: new Date($("mDisAt").value), trimming: $("mTrim").checked };
+      if (!(f.grossKg > 0)) throw new Error("Enter the gross weight");
+      const net = f.grossKg - f.emptyKg - f.carrierKg, max = maxFor(f.carrierType);
+      if (!confirm(`Save this trip?\n\nTruck: ${cleanTruckNo(f.truckNo)}\nNet: ${w(net)}${net > max ? " (OVER THE LIMIT)" : ""}\nHold: ${f.holdNo}` +
+                   `\nPGI: ${f.pgiAt.toLocaleString("en-GB")}\nDischarged: ${f.disAt.toLocaleString("en-GB")}${f.trimming ? "\nTrimming truck" : ""}`)) return;
+      $("mSave").disabled = true;
+      const r = await manualTrip(liveVessel, f);
+      $("mRows").insertAdjacentHTML("afterbegin", `<tr><td>${esc(r.dn)}</td><td>${esc(cleanTruckNo(f.truckNo))}</td><td>${w(r.net)}</td>
+        <td>${esc(f.holdNo)}</td><td>${f.pgiAt.toLocaleString("en-GB")}</td><td>${f.disAt.toLocaleString("en-GB")}</td></tr>`);
+      msg.className = "error ok"; msg.textContent = `Saved ${r.dn}.`;
+      // Keep the hold and payload type for the next truck; clear the rest.
+      ["mTruck", "mEmpty", "mGross", "mSkip", "mPgiAt", "mDisAt"].forEach(id => $(id).value = "");
+      drawManual(); $("mTruck").focus();
+    } catch (ex) { msg.textContent = ex.message; }
+    $("mSave").disabled = false;
+  };
 
   // ---- Shared dialog: returns field values, or null if cancelled ----
   function ask(title, text, fields) {

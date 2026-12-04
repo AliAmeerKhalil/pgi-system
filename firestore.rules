@@ -54,8 +54,9 @@ service cloud.firestore {
     // Trips: one document per truck trip.
     match /trips/{id} {
       allow read: if isActive();
-      allow create: if hasRole(['admin', 'weighbridge', 'shipping', 'stevedore'])
-        && request.resource.data.status == 'truck_in' && request.resource.data.inBy == request.auth.uid;
+      allow create: if (hasRole(['admin', 'weighbridge', 'shipping', 'stevedore'])
+        && request.resource.data.status == 'truck_in' && request.resource.data.inBy == request.auth.uid)
+        || (isAdmin() && request.resource.data.get('manualEntry', false) == true);
       // Only the admin can enter a weighing or discharge with an earlier (late-entry) time.
       allow update: if hasRole(['admin', 'weighbridge', 'shipping', 'stevedore'])
         && (isAdmin() || (request.resource.data.get('lateEntry', false) == resource.data.get('lateEntry', false)
