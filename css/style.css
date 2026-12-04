@@ -119,3 +119,7 @@ table.rep tr.tot td { font-weight: 700; background: #f2f5f9; }
 .hold.cmp { border-color: #f0a0a0; }
 table.rep tr.locked td { background: #f2f5f9; color: var(--muted); }
 table.rep input { border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
+
+/* v0.9.0: late entry */
+.latebox { margin-bottom: 12px; padding: 10px 14px; }
+.latebox.on { background: #fff4e0; border-color: #f3c27a; }

@@ -31,6 +31,15 @@
   <div class="card statusbar" id="statusBar" style="display:none"></div>
   <div class="banner" id="trimBanner" style="display:none"></div>
   <div class="banner" id="seqBanner" style="display:none"></div>
+  <div class="card latebox" id="lateBox" style="display:none">
+    <label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--ink);font-weight:600">
+      <input type="checkbox" id="lateOn" style="width:auto"> Late entry — record the actual time (admin)</label>
+    <div id="lateWrap" style="display:none;margin-top:8px">
+      <label>Actual date and time of this PGI / discharge</label>
+      <input type="datetime-local" id="lateAt" style="max-width:260px">
+      <div class="hint">Use this only to enter weighings done while the system was unavailable. Change the time before each entry.</div>
+    </div>
+  </div>
 
   <!-- Weighbridge + Admin -->
   <section class="section" id="sec-weigh">
@@ -385,6 +394,7 @@
     if (k === "home") renderHome();
     if (k === "rep") openReports();
     const live = k === "weigh" || k === "track" || k === "dis" || k === "seq";
+    $("lateBox").style.display = me.role === "admin" && (k === "weigh" || k === "dis") ? "" : "none";
     if (k === "seq") seqDraft = null;
     $("statusBar").style.display = live && liveVessel ? "" : "none";
     $("trimBanner").style.display = live && liveVessel && $("trimBanner").textContent ? "" : "none";
@@ -624,6 +634,18 @@
       }
     } catch (ex) { alert(ex.message); }
   });
+
+  // ---- Late entry (admin): actual time for PGI / discharge entered afterwards ----
+  $("lateOn").onchange = () => {
+    $("lateWrap").style.display = $("lateOn").checked ? "" : "none";
+    $("lateBox").classList.toggle("on", $("lateOn").checked);
+  };
+  function lateAt() {
+    if (me.role !== "admin" || !$("lateOn").checked) return null;
+    const v = $("lateAt").value;
+    if (!v) throw new Error("Late entry is on: enter the actual date and time first");
+    return new Date(v);
+  }
 
   // ---- Shared dialog: returns field values, or null if cancelled ----
   function ask(title, text, fields) {
@@ -887,6 +909,7 @@
     const t = pgiTrip; if (!t) return;
     const gross = toKg($("pGross").value);
     try {
+      const late = lateAt();
       if (loadingStopped(liveVessel)) throw new Error("Loading is stopped for the draft survey. Wait for Shipping.");
       const c = carrierWeight(), type = $("tCarrier").value;
       if (c.kg === null) throw new Error(c.info);
@@ -916,9 +939,9 @@
       }
       const payload = { carrierType: type, skipNo: c.skip?.no || "", carrierKg: c.kg };
       const label = carrierLabel(payload);
-      if (!confirm(`Confirm Digital PGI\n\nTruck: ${t.truckNo}\nPayload: ${label}${c.kg ? " (" + w(c.kg) + ")" : ""}\nGross: ${w(gross)}\nNet: ${w(net)}`)) return;
+      if (!confirm(`Confirm Digital PGI${late ? "\n\nLATE ENTRY — actual time: " + late.toLocaleString("en-GB") : ""}\n\nTruck: ${t.truckNo}\nPayload: ${label}${c.kg ? " (" + w(c.kg) + ")" : ""}\nGross: ${w(gross)}\nNet: ${w(net)}`)) return;
       $("pgiBtn").disabled = true;
-      const res = await pgi(t, gross, payload, override), done = res.net;
+      const res = await pgi(t, gross, payload, override, late), done = res.net;
       closePgi();
       const saved = { ...t, ...payload, grossKg: gross, netKg: done, pgiByName: me.name, deliveryNo: res.dn, trimming: res.trimming };
       const choice = await choose(`PGI saved — ${res.dn}`, `${t.truckNo}${res.trimming ? " (trimming)" : ""}, net ${w(done)}. You can print the ticket now or later from Tracking or Reports.`,
@@ -971,7 +994,7 @@
     $("trackRows").innerHTML = list.length ? list.map(t => `
       <tr class="${rowClass(t)} ${late(t) ? "r-late" : ""}">
         <td><b>${esc(t.truckNo)}</b></td>
-        <td>${statusTag(t)}${t.trimming ? ' <span class="st trim">TRIM</span>' : ""}${t.held ? `<div class="muted" style="font-size:12px">${esc(t.holdReason || "")} — ${esc(t.heldBy || "")}</div>` : ""}</td>
+        <td>${statusTag(t)}${t.trimming ? ' <span class="st trim">TRIM</span>' : ""}${t.lateEntry ? ' <span class="st late" title="Entered later">LATE</span>' : ""}${t.held ? `<div class="muted" style="font-size:12px">${esc(t.holdReason || "")} — ${esc(t.heldBy || "")}</div>` : ""}</td>
         <td>${esc(t.deliveryNo || "—")}</td>
         <td>${esc(carrierLabel(t))}</td>
         <td>${t.netKg ? wn(t.netKg) : "—"}</td>
@@ -1224,6 +1247,9 @@
     } else if (h && h.seqOn) {
       if (!h.complete && t.netKg > h.openLeft) text += `\n\nWarning: Hold ${disHold} has ${w(Math.max(0, h.openLeft))} left of its open quantity. This goes ${w(t.netKg - h.openLeft)} over.`;
     } else if (h && t.netKg > h.remKg) text += `\n\nWarning: Hold ${disHold} has ${w(Math.max(0, h.remKg))} left. This goes ${w(t.netKg - h.remKg)} over its target.`;
+    let late = null;
+    try { late = lateAt(); } catch (ex) { msg.textContent = ex.message; return; }
+    if (late) text = `LATE ENTRY — actual time: ${late.toLocaleString("en-GB")}\n\n` + text;
     let deviation = "";
     if (h && h.complete) {
       const r = await ask(`Hold ${disHold} is complete`, "This hold reached its quantity. Shipping should open the next hold. Give the reason for loading here.",
@@ -1233,7 +1259,7 @@
     } else if (!confirm(text)) return;
     $("disNext2").disabled = true;
     try {
-      await discharge(t, disHold, deviation);
+      await discharge(t, disHold, deviation, late);
       disTripId = null; disHold = null; showDisStep(1);
       $("disMsg1").className = "error ok"; $("disMsg1").textContent = `${t.truckNo} discharged into Hold ${h?.no}. It is back as Truck In.`;
     } catch (ex) { msg.textContent = ex.message; }
@@ -1427,6 +1453,17 @@
     } catch (ex) { $("rOut").innerHTML = `<div class="error">${esc(ex.message)}</div>`; }
   };
 
+  // Before the captain's trimming plan exists, hold targets come only from the loading sequence,
+  // so the trimming quantity is shown on its own line to keep the total at the vessel total.
+  function pendingTrimKg() {
+    const v = repShift.vessel;
+    const hasPlan = v.trimPlan && Object.keys(v.trimPlan).length;
+    return !hasPlan && (v.sequence || []).length ? (v.trimmingKg || 0) : 0;
+  }
+  function reportTarget() {
+    return Object.values(repShift.vessel.holds || {}).reduce((a, h) => a + (h.targetKg || 0), 0) + pendingTrimKg();
+  }
+
   function shiftReportRows() {
     const { vessel, rep } = repShift;
     const holds = Object.keys(rep.rows).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
@@ -1438,6 +1475,9 @@
       const holdTot = lines.reduce((a, [k]) => a + r[k].totKg, 0);
       lines.forEach(([k, label], i) => out.push({ no, first: i === 0, span: lines.length, label, c: r[k], target, balance: target - holdTot }));
     }
+    const pt = pendingTrimKg();
+    if (pt) out.push({ no: "TRIM", first: true, span: 1, label: "TO BE DECIDED (DRAFT SURVEY)",
+                       c: { count: 0, kg: 0, totCount: 0, totKg: 0 }, target: pt, balance: pt });
     return out;
   }
 
@@ -1446,7 +1486,7 @@
     const rows = shiftReportRows();
     const sum = rows.reduce((a, r) => ({ count: a.count + r.c.count, kg: a.kg + r.c.kg, totCount: a.totCount + r.c.totCount, totKg: a.totKg + r.c.totKg }),
                             { count: 0, kg: 0, totCount: 0, totKg: 0 });
-    const target = Object.values(vessel.holds || {}).reduce((a, h) => a + h.targetKg, 0);
+    const target = reportTarget();
     const canNote = me.role !== "visitor";
     $("rOut").innerHTML = `
       <p><b>${esc(vessel.name)}</b> — ${esc(vessel.cargo)} · ${esc(shift)} ${date} · ${range.from} to ${range.to}</p>
@@ -1523,7 +1563,7 @@
     const notes = currentNotes(), rows = shiftReportRows();
     const sum = rows.reduce((a, r) => ({ count: a.count + r.c.count, kg: a.kg + r.c.kg, totCount: a.totCount + r.c.totCount, totKg: a.totKg + r.c.totKg }),
                             { count: 0, kg: 0, totCount: 0, totKg: 0 });
-    const target = Object.values(vessel.holds || {}).reduce((a, h) => a + h.targetKg, 0);
+    const target = reportTarget();
     const logo = new URL("img/logo.jpg", location.href).href;
     const [y, m, d] = date.split("-");
     const css = `
@@ -1599,7 +1639,7 @@
       const notes = currentNotes(), rows = shiftReportRows();
       const sum = rows.reduce((a, r) => ({ count: a.count + r.c.count, kg: a.kg + r.c.kg, totCount: a.totCount + r.c.totCount, totKg: a.totKg + r.c.totKg }),
                               { count: 0, kg: 0, totCount: 0, totKg: 0 });
-      const target = Object.values(vessel.holds || {}).reduce((a, h) => a + h.targetKg, 0);
+      const target = reportTarget();
       const [y, m, d] = date.split("-");
       const pdf = new window.jspdf.jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
       const W = pdf.internal.pageSize.getWidth();
@@ -1688,7 +1728,7 @@
     const tot = searchRes.reduce((a, t) => a + t.netKg, 0);
     $("sSum").textContent = `${searchRes.length} trips · net ${w(tot)}`;
     $("sRows").innerHTML = searchRes.map(t => `<tr class="r-${t.status}">
-      <td>${esc(t.deliveryNo || "—")}${t.trimming ? ' <span class="st trim">TRIM</span>' : ""}</td>
+      <td>${esc(t.deliveryNo || "—")}${t.trimming ? ' <span class="st trim">TRIM</span>' : ""}${t.lateEntry || t.lateDischarge ? ' <span class="st late" title="Entered later with the actual time">LATE</span>' : ""}</td>
       <td><b>${esc(t.truckNo)}</b></td><td>${STATUS[t.status]}</td><td>${payloadName(t)} ${esc(t.skipNo || "")}</td>
       <td>${wn(t.grossKg)}</td><td>${wn(t.emptyKg)}</td><td>${wn(t.netKg)}</td><td>${dt(t.pgiAt)}</td>
       <td>${esc(t.pgiByName || "")}</td><td>${esc(t.holdNo || "—")}</td><td>${dt(t.dischargedAt)}</td>

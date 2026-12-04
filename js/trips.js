@@ -4,7 +4,7 @@ import { logAction, cleanUsername } from "./session.js";
 import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, EmailAuthProvider, reauthenticateWithCredential }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, getDoc, collection, query, where, onSnapshot, runTransaction, serverTimestamp }
+import { getFirestore, doc, getDoc, collection, query, where, onSnapshot, runTransaction, serverTimestamp, Timestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 // Loading is stopped for the draft survey once the trimming quantity is reached,
@@ -74,7 +74,20 @@ export async function truckIn({ truckNo, emptyKg, tareDay }, vessel) {
 
 // ---- PGI ----
 // payload = { carrierType: "skip" | "container" | "none", skipNo, carrierKg }
-export async function pgi(trip, grossKg, payload, override = null) {
+// Late entry (admin only): "at" is the real time of a weighing entered afterwards,
+// for example after the system was unavailable. The entry time is kept as well.
+function lateFields(at, prefix) {
+  if (!at) return {};
+  return { [prefix]: true, [prefix + "EnteredAt"]: serverTimestamp(), [prefix + "EnteredBy"]: window.__profile?.name || "" };
+}
+export function checkLateTime(at) {
+  if (!at) return;
+  if (!(at instanceof Date) || isNaN(at)) throw new Error("Enter the actual date and time");
+  if (at.getTime() > Date.now() + 60000) throw new Error("The actual time can't be in the future");
+}
+
+export async function pgi(trip, grossKg, payload, override = null, at = null) {
+  checkLateTime(at);
   const me = window.__profile;
   const tripRef = doc(db, "trips", trip.id);
   const vesselRef = doc(db, "vessels", trip.vesselId);
@@ -98,13 +111,14 @@ export async function pgi(trip, grossKg, payload, override = null) {
       deliveryNo: dn, trimming,
       grossKg, netKg: net, status: "loaded",
       carrierType: payload.carrierType, skipNo: payload.skipNo || "", carrierKg: payload.carrierKg,
-      pgiAt: serverTimestamp(), pgiBy: auth.currentUser.uid, pgiByName: me.name,
+      pgiAt: at ? Timestamp.fromDate(at) : serverTimestamp(), pgiBy: auth.currentUser.uid, pgiByName: me.name,
+      ...lateFields(at, "lateEntry"),
       ...(override ? { overrideBy: override.name, overrideReason: override.reason } : {})
     });
     tx.update(vesselRef, { loadedKg: (vd.loadedKg || 0) + net, tripCount: (vd.tripCount || 0) + 1,
                            ...(trimming ? { trimLoadedKg: (vd.trimLoadedKg || 0) + net } : {}) });
   });
-  await logAction("PGI", `${dn}${trimming ? " (trimming)" : ""} | ${trip.truckNo} | ${payload.carrierType}${payload.skipNo ? " " + payload.skipNo : ""} ${payload.carrierKg} kg | gross ${grossKg} | net ${net} kg` +
+  await logAction("PGI", `${dn}${trimming ? " (trimming)" : ""}${at ? " (late entry, actual " + at.toLocaleString("en-GB") + ")" : ""} | ${trip.truckNo} | ${payload.carrierType}${payload.skipNo ? " " + payload.skipNo : ""} ${payload.carrierKg} kg | gross ${grossKg} | net ${net} kg` +
     (override ? ` | over limit, approved by ${override.name}: ${override.reason}` : ""));
   return { net, dn, trimming };
 }
@@ -200,7 +214,9 @@ export async function setHold(trip, hold, reason = "") {
 }
 
 // ---- Discharge into a hold: closes the trip and opens the truck's next trip ----
-export async function discharge(trip, holdNo, deviation = "") {
+export async function discharge(trip, holdNo, deviation = "", at = null) {
+  checkLateTime(at);
+  if (at && trip.pgiAt && at.getTime() < trip.pgiAt.toMillis()) throw new Error("Discharge time can't be before the PGI time");
   const me = window.__profile;
   const tripRef = doc(db, "trips", trip.id);
   const vesselRef = doc(db, "vessels", trip.vesselId);
@@ -216,7 +232,8 @@ export async function discharge(trip, holdNo, deviation = "") {
     if ((vd.sequence || []).length && vd.trimPhase !== "trimming" && !holds[holdNo].open)
       throw new Error(`Hold ${holdNo} is closed. Ask Shipping to open it.`);
     const net = t.data().netKg;
-    tx.update(tripRef, { status: "discharged", holdNo, dischargedAt: serverTimestamp(),
+    tx.update(tripRef, { status: "discharged", holdNo, dischargedAt: at ? Timestamp.fromDate(at) : serverTimestamp(),
+                         ...lateFields(at, "lateDischarge"),
                          dischargedBy: auth.currentUser.uid, dischargedByName: me.name,
                          ...(deviation ? { seqDeviation: deviation } : {}) });
     tx.update(vesselRef, { [`holds.${holdNo}.loadedKg`]: (holds[holdNo].loadedKg || 0) + net,
@@ -226,11 +243,12 @@ export async function discharge(trip, holdNo, deviation = "") {
     tx.set(nextRef, {
       vesselId: trip.vesselId, truckNo: trip.truckNo, emptyKg: td.emptyKg ?? t.data().emptyKg,
       tareDay: td.tareDay || "", carrierType: "", skipNo: "", carrierKg: 0, status: "truck_in",
-      inAt: serverTimestamp(), inBy: auth.currentUser.uid, inByName: me.name, auto: true
+      inAt: at ? Timestamp.fromDate(at) : serverTimestamp(), inBy: auth.currentUser.uid, inByName: me.name, auto: true
     });
     tx.set(truckRef, { openTripId: nextRef.id }, { merge: true });
   });
   await logAction("discharge", `${trip.deliveryNo || ""} ${trip.truckNo} | net ${trip.netKg} kg | hold ${holdNo}` +
+    (at ? ` | late entry, actual ${at.toLocaleString("en-GB")}` : "") +
     (deviation ? ` | sequence deviation: ${deviation}` : ""));
 }
 
