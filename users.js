@@ -70,5 +70,5 @@ export async function listUsers() {
 
 export function isOnline(u) {
   if (!u.lastSeen || !u.active) return false;
-  return Date.now() - u.lastSeen.toDate().getTime() < 2.5 * 60 * 1000;
+  return Date.now() - u.lastSeen.toDate().getTime() < 11 * 60 * 1000;
 }

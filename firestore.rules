@@ -58,7 +58,9 @@ service cloud.firestore {
       allow create: if (hasRole(['admin', 'weighbridge', 'shipping', 'stevedore'])
         && request.resource.data.status == 'truck_in' && request.resource.data.inBy == request.auth.uid)
         || (isAdmin() && flag(request.resource.data, 'manualEntry'));
+      // Deleting is a status change ("deleted"); after PGI only the admin may do it.
       allow update: if hasRole(['admin', 'weighbridge', 'shipping', 'stevedore'])
+        && (request.resource.data.status != 'deleted' || isAdmin() || resource.data.status == 'truck_in')
         && (isAdmin() || (flag(request.resource.data, 'lateEntry') == flag(resource.data, 'lateEntry')
                           && flag(request.resource.data, 'lateDischarge') == flag(resource.data, 'lateDischarge')));
       allow delete: if hasRole(['admin']) || (hasRole(['weighbridge']) && resource.data.status == 'truck_in');

@@ -12,6 +12,7 @@ export const DEFAULT_SETTINGS = {
   skipCheckDays: 7,         // skip turns red when not re-weighed for this many days
   containerDefaultKg: 2500,
   idleMinutes: 30,
+  seqToleranceKg: 25000,    // a hold counts as complete when this close to its quantity
   location: "SULB WHARF"
 };
 
@@ -143,7 +144,7 @@ export async function closeVessel(vessel, clearTrucks) {
   const trucks = await getDocs(collection(db, "trucks"));
   const openIds = new Set(open.docs.map(d => d.id));
   const ops = [];
-  open.docs.forEach(d => ops.push(b => b.update(d.ref, { status: "cancelled", cancelledReason: "vessel closed" })));
+  open.docs.forEach(d => ops.push(b => b.update(d.ref, { status: "cancelled", cancelledReason: "vessel closed", updatedAt: serverTimestamp() })));
   trucks.docs.forEach(d => {
     if (clearTrucks) ops.push(b => b.delete(d.ref));
     else if (openIds.has(d.data().openTripId)) ops.push(b => b.update(d.ref, { openTripId: "" }));
@@ -157,4 +158,156 @@ export async function closeVessel(vessel, clearTrucks) {
     await b.commit();
   }
   await logAction("close vessel", `${vessel.name} | ${open.size} open trips cancelled${clearTrucks ? " | trucks list cleared" : ""}`);
+}
+
+// ---- Trimming: stop for the draft survey, then load to the captain's plan ----
+export async function setTrimPhase(vessel, phase) {
+  await updateDoc(doc(db, "vessels", vessel.id), { trimPhase: phase });
+  await logAction(phase === "stopped" ? "stop loading" : "resume normal loading", vessel.name);
+}
+
+// plan = { holdNo: MT }. fromZero starts a new trimming round (after a draft survey).
+export async function saveTrimPlan(vessel, plan, fromZero) {
+  const trimPlan = {};
+  for (const [no, mtv] of Object.entries(plan)) {
+    const n = Number(mtv);
+    if (mtv === "" || n === 0) continue;
+    if (!isFinite(n) || n < 0) throw new Error(`Hold ${no}: quantity must be a positive number`);
+    if (!vessel.holds?.[no]) throw new Error(`Hold ${no} is not in the stowage plan`);
+    trimPlan[no] = Math.round(n * 1000);
+  }
+  if (!Object.keys(trimPlan).length) throw new Error("Enter the trimming quantity for at least one hold");
+  const upd = { trimPlan, trimPhase: "trimming" };
+  if (vessel.sequence?.length) {
+    const t = holdTargets(vessel.sequence, trimPlan);
+    for (const no of Object.keys(vessel.holds || {})) upd[`holds.${no}.targetKg`] = t[no] || 0;
+  }
+  if (fromZero) {
+    upd.trimLoadedKg = 0;
+    upd.trimStartedAt = serverTimestamp();
+    for (const no of Object.keys(vessel.holds || {})) upd[`holds.${no}.trimKg`] = 0;
+  }
+  await updateDoc(doc(db, "vessels", vessel.id), upd);
+  const txt = Object.entries(trimPlan).map(([n, k]) => `${n}:${k / 1000}`).join(" ");
+  await logAction(fromZero ? "start trimming" : "change trimming plan", `${vessel.name} | ${txt}`);
+}
+
+// ---- Loading sequence: steps of hold quantities. Hold targets are the sum of the steps
+// (plus the captain's trimming quantity). Shipping opens and closes holds by hand.
+const kg = (v) => Math.round(Number(v || 0) * 1000);
+
+// Step i is finished for a hold once Shipping has moved that hold past it.
+export function stepLocked(vessel, i) {
+  const st = vessel.sequence?.[i];
+  if (!st) return false;
+  const holds = Object.entries(st.holds || {}).filter(([, q]) => q > 0);
+  if (!holds.length) return false;
+  return holds.every(([no]) => {
+    const h = vessel.holds?.[no] || {};
+    return (h.seqPtr ?? -1) > i || ((h.seqPtr ?? -1) === i && !h.open);
+  });
+}
+
+function holdTargets(sequence, trimPlan) {
+  const t = {};
+  sequence.forEach(st => Object.entries(st.holds || {}).forEach(([no, q]) => t[no] = (t[no] || 0) + q));
+  Object.entries(trimPlan || {}).forEach(([no, q]) => t[no] = (t[no] || 0) + q);
+  return t;
+}
+
+// rows: [{ holds: { no: MT } }], holdNos: column list
+export async function saveSequence(vessel, rows, holdNos) {
+  const nos = holdNos.map(n => String(n).trim().toUpperCase());
+  for (const no of nos) if (!/^[A-Z0-9-]{1,6}$/.test(no)) throw new Error("Hold number: letters, numbers or - only");
+  if (new Set(nos).size !== nos.length) throw new Error("A hold is listed twice");
+  const sequence = rows.map((r, i) => {
+    const holds = {};
+    Object.entries(r.holds).forEach(([no, v]) => {
+      const n = Number(v);
+      if (v !== "" && (!isFinite(n) || n < 0)) throw new Error(`Step ${i + 1}, hold ${no}: enter a positive number`);
+      if (n > 0) holds[no] = kg(v);
+    });
+    return { holds };
+  }).filter((s, i, a) => Object.keys(s.holds).length || i < (vessel.sequence || []).length);
+  // Finished steps can't change.
+  (vessel.sequence || []).forEach((old, i) => {
+    if (stepLocked(vessel, i) && JSON.stringify(old.holds) !== JSON.stringify(sequence[i]?.holds || {}))
+      throw new Error(`Step ${i + 1} is finished and can't be changed`);
+  });
+  for (const [no, h] of Object.entries(vessel.holds || {}))
+    if (!nos.includes(no) && (h.loadedKg || 0) > 0) throw new Error(`Hold ${no} already has cargo and can't be removed`);
+
+  const targets = holdTargets(sequence, vessel.trimPlan);
+  const holds = {};
+  for (const no of nos) {
+    const old = vessel.holds?.[no] || {};
+    const h = { ...old, targetKg: targets[no] || 0, loadedKg: old.loadedKg || 0 };
+    // The open allowance follows an edit of the step it came from.
+    if (old.open && old.openStep !== null && old.openStep !== undefined && sequence[old.openStep]?.holds?.[no] !== undefined)
+      h.allowKg = sequence[old.openStep].holds[no];
+    holds[no] = h;
+  }
+  const before = (vessel.sequence || []).map((s, i) => `S${i + 1}[${Object.entries(s.holds).map(([n, q]) => `${n}:${q / 1000}`).join(" ")}]`).join(" ");
+  const after = sequence.map((s, i) => `S${i + 1}[${Object.entries(s.holds).map(([n, q]) => `${n}:${q / 1000}`).join(" ")}]`).join(" ");
+  await updateDoc(doc(db, "vessels", vessel.id), { sequence, holds });
+  if (before !== after) await logAction("loading sequence change", `${vessel.name} | ${before || "(none)"} → ${after}`);
+}
+
+// Next step in the plan for a hold, after the last one opened.
+export function nextStepFor(vessel, no) {
+  const from = (vessel.holds?.[no]?.seqPtr ?? -1) + 1;
+  const seq = vessel.sequence || [];
+  for (let i = from; i < seq.length; i++) if (seq[i].holds?.[no] > 0) return { step: i, qtyKg: seq[i].holds[no] };
+  return null;
+}
+
+export async function openHold(vessel, no, qtyMt, step, reason = "") {
+  const allow = kg(qtyMt);
+  if (!(allow > 0)) throw new Error("Enter the quantity to load");
+  const h = vessel.holds?.[no] || {};
+  await updateDoc(doc(db, "vessels", vessel.id), {
+    [`holds.${no}.open`]: true, [`holds.${no}.allowKg`]: allow, [`holds.${no}.openLoadedKg`]: 0,
+    [`holds.${no}.openStep`]: step ?? null, [`holds.${no}.seqPtr`]: step ?? (h.seqPtr ?? -1)
+  });
+  await logAction("open hold", `${vessel.name} | hold ${no} | ${allow / 1000} MT` +
+    (step !== null && step !== undefined ? ` | step ${step + 1}` : " | outside plan") + (reason ? ` | ${reason}` : ""));
+}
+
+export async function closeHold(vessel, no, reason = "") {
+  const h = vessel.holds?.[no] || {};
+  await updateDoc(doc(db, "vessels", vessel.id), { [`holds.${no}.open`]: false });
+  await logAction("close hold", `${vessel.name} | hold ${no} | loaded ${(h.openLoadedKg || 0) / 1000} of ${(h.allowKg || 0) / 1000} MT` + (reason ? ` | ${reason}` : ""));
+}
+
+export async function setAllowance(vessel, no, qtyMt) {
+  const allow = kg(qtyMt);
+  if (!(allow > 0)) throw new Error("Enter a quantity");
+  const h = vessel.holds?.[no] || {};
+  await updateDoc(doc(db, "vessels", vessel.id), { [`holds.${no}.allowKg`]: allow });
+  await logAction("change hold quantity", `${vessel.name} | hold ${no} | ${(h.allowKg || 0) / 1000} → ${allow / 1000} MT`);
+}
+
+// Opens every hold of step i whose next step in the plan is i, in one write.
+export function stepOpenPlan(vessel, i) {
+  const st = vessel.sequence?.[i];
+  const open = [], skip = [];
+  Object.entries(st?.holds || {}).forEach(([no, q]) => {
+    if (!(q > 0)) return;
+    const nxt = nextStepFor(vessel, no);
+    if (nxt && nxt.step === i) open.push({ no, qtyKg: q });
+    else skip.push({ no, why: (vessel.holds?.[no]?.seqPtr ?? -1) >= i ? "already opened for this step" : `step ${nxt ? nxt.step + 1 : "?"} comes first` });
+  });
+  return { open, skip };
+}
+
+export async function openStep(vessel, i) {
+  const { open } = stepOpenPlan(vessel, i);
+  if (!open.length) throw new Error("No hold in this step can be opened now");
+  const upd = {};
+  open.forEach(({ no, qtyKg }) => Object.assign(upd, {
+    [`holds.${no}.open`]: true, [`holds.${no}.allowKg`]: qtyKg, [`holds.${no}.openLoadedKg`]: 0,
+    [`holds.${no}.openStep`]: i, [`holds.${no}.seqPtr`]: i
+  }));
+  await updateDoc(doc(db, "vessels", vessel.id), upd);
+  await logAction("open step", `${vessel.name} | step ${i + 1} | ` + open.map(h => `hold ${h.no}: ${h.qtyKg / 1000}`).join(", "));
 }

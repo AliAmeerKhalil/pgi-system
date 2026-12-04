@@ -1,7 +1,7 @@
 // Reports: shift loading report (by discharge time), search, CSV export.
 import { db } from "./firebase.js";
 import { logAction } from "./session.js";
-import { doc, getDoc, setDoc, collection, getDocs, query, where, serverTimestamp }
+import { doc, getDoc, setDoc, collection, getDocs, query, where, serverTimestamp, Timestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const toMin = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };
@@ -12,10 +12,54 @@ export async function listVessels() {
     .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
 }
 
-// All finished trips of one vessel (one read per trip; done only when a report is opened).
-export async function loadVesselTrips(vesselId) {
-  const snap = await getDocs(query(collection(db, "trips"), where("vesselId", "==", vesselId)));
-  return snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(t => t.status !== "truck_in");
+// Trips of a vessel for reports. The first time on a PC all trips are read once; after that only
+// trips changed since the last look are read (each read counts against the daily Firebase quota).
+// The copy is kept in this browser; "Reload data" with full=true reads everything again.
+const CACHE_V = 1;
+const tsOut = (v) => v && typeof v.toMillis === "function" ? { __ts: v.toMillis() } : v;
+const tsIn = (v) => v && typeof v === "object" && "__ts" in v ? Timestamp.fromMillis(v.__ts) : v;
+const pack = (t) => Object.fromEntries(Object.entries(t).map(([k, v]) => [k, tsOut(v)]));
+const unpack = (t) => Object.fromEntries(Object.entries(t).map(([k, v]) => [k, tsIn(v)]));
+const memCache = {};
+
+function readCache(vesselId) {
+  if (memCache[vesselId]) return memCache[vesselId];
+  try {
+    const raw = JSON.parse(localStorage.getItem("pgi.trips." + vesselId) || "null");
+    if (raw && raw.v === CACHE_V) {
+      memCache[vesselId] = { syncedMs: raw.syncedMs, trips: Object.fromEntries(Object.entries(raw.trips).map(([id, t]) => [id, unpack(t)])) };
+      return memCache[vesselId];
+    }
+  } catch (e) { /* no or broken copy: read everything */ }
+  return null;
+}
+function writeCache(vesselId, c) {
+  memCache[vesselId] = c;
+  try {
+    localStorage.setItem("pgi.trips." + vesselId, JSON.stringify({ v: CACHE_V, syncedMs: c.syncedMs,
+      trips: Object.fromEntries(Object.entries(c.trips).map(([id, t]) => [id, pack(t)])) }));
+  } catch (e) { /* storage full or blocked: the copy stays in memory for this session */ }
+}
+
+export let lastLoadReads = 0;
+export async function loadVesselTrips(vesselId, full = false) {
+  let c = full ? null : readCache(vesselId);
+  const started = Date.now();
+  if (!c) {
+    const snap = await getDocs(query(collection(db, "trips"), where("vesselId", "==", vesselId)));
+    c = { syncedMs: started, trips: {} };
+    snap.docs.forEach(d => { c.trips[d.id] = { id: d.id, ...d.data() }; });
+    lastLoadReads = snap.size;
+  } else {
+    // 10 minutes of overlap covers clock differences between PCs and the server.
+    const since = Timestamp.fromMillis(c.syncedMs - 10 * 60 * 1000);
+    const snap = await getDocs(query(collection(db, "trips"), where("updatedAt", ">", since)));
+    snap.docs.forEach(d => { const t = d.data(); if (t.vesselId === vesselId) c.trips[d.id] = { id: d.id, ...t }; });
+    c.syncedMs = started;
+    lastLoadReads = snap.size;
+  }
+  writeCache(vesselId, c);
+  return Object.values(c.trips).filter(t => !["truck_in", "deleted"].includes(t.status));
 }
 
 // Start and end of a shift. dateStr is the date the shift started (YYYY-MM-DD).

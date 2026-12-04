@@ -107,3 +107,23 @@ table.rep td.l { text-align: left; }
 table.rep textarea { width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 4px; font: inherit; font-size: 13px; }
 table.rep tr.tot td { font-weight: 700; background: #f2f5f9; }
 .card.danger { border-color: #f0a0a0; }
+
+/* v0.7.0: trimming */
+.st.trim { background: #fff0d6; color: #a15c00; border: 1px solid #f3c27a; }
+.statusbar .trimbox { background: #fff4e0; color: #8a4b00; font-weight: 700; }
+.hold .trimline { background: #fff4e0; color: #8a4b00; border-radius: 6px; padding: 5px 7px; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+
+/* v0.8.0: loading sequence */
+.hold .seqline { background: #e3edf9; color: #0b5cad; border-radius: 6px; padding: 5px 7px; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.hold .seqline.done { background: #fde2e2; color: var(--bad); }
+.hold.cmp { border-color: #f0a0a0; }
+table.rep tr.locked td { background: #f2f5f9; color: var(--muted); }
+table.rep input { border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
+
+/* v0.9.0: late entry */
+.latebox { margin-bottom: 12px; padding: 10px 14px; }
+.latebox.on { background: #fff4e0; border-color: #f3c27a; }
+
+/* v0.10.0: delays */
+.chip { display: inline-flex; align-items: center; gap: 6px; background: #e8edf4; border-radius: 14px; padding: 4px 6px 4px 12px; margin: 0 6px 6px 0; font-size: 13px; }
+.chip button { border: 0; background: #cfd8e3; border-radius: 50%; width: 20px; height: 20px; cursor: pointer; line-height: 1; }

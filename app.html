@@ -462,7 +462,7 @@
            stepOpenPlan, openStep } from "./js/settings.js";
   import { getDelayTypes, addDelayType, removeDelayType, addDelay, startDelay, endDelay, editDelay, deleteDelay, listDelays, fmtMin }
     from "./js/delays.js";
-  import { listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
+  import { lastLoadReads, listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
     from "./js/reports.js";
   import { manualTrip, editTrip, STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
            checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped, setTruckHolds, allowAnyHold, askOtherHold,
@@ -1788,18 +1788,21 @@
     }
     await loadRepTrips();
   }
-  async function loadRepTrips(force = false) {
+  // force: fetch changes since last time (cheap). full: read every trip again (expensive, rarely needed).
+  async function loadRepTrips(force = false, full = false) {
     const id = $("rVessel").value;
     if (!id) return;
     if (!force && repTripsFor === id) return;
     $("rInfo").textContent = "Loading…";
-    repTrips = await loadVesselTrips(id);
+    repTrips = await loadVesselTrips(id, full);
     repTripsFor = id;
-    $("rInfo").textContent = `${repTrips.length} weighed trips loaded for this vessel.`;
+    $("rInfo").textContent = `${repTrips.length} weighed trips · ${lastLoadReads} read from the server${full ? " (full reload)" : ""}.`;
     $("rOut").innerHTML = ""; $("sRows").innerHTML = ""; $("sSum").textContent = "";
   }
   $("rVessel").onchange = () => loadRepTrips();
-  $("rReload").onclick = () => loadRepTrips(true);
+  $("rReload").onclick = () => {
+    if (confirm("Read all trips of this vessel again from the server?\n\nOnly needed if a report looks wrong. It uses one read per trip.")) loadRepTrips(true, true);
+  };
   document.querySelector(".subtabs").addEventListener("click", (e) => {
     const r = e.target.dataset.r; if (!r) return;
     document.querySelectorAll(".subtabs button").forEach(b => b.classList.toggle("active", b.dataset.r === r));
