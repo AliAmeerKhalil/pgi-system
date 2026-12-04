@@ -226,6 +226,9 @@ export async function discharge(trip, holdNo, deviation = "", at = null) {
     const t = await tx.get(tripRef), v = await tx.get(vesselRef), truck = await tx.get(truckRef);
     if (!t.exists() || t.data().status !== "loaded") throw new Error("This truck is no longer loaded. Refresh.");
     if (t.data().held) throw new Error("This truck is on hold.");
+    const assigned = (v.data().truckHolds || {})[trip.truckNo];
+    if (assigned && assigned !== holdNo && !t.data().anyHold)
+      throw new Error(`Truck ${trip.truckNo} is assigned to Hold ${assigned}. Ask Shipping to allow another hold.`);
     const holds = v.data().holds || {};
     if (!holds[holdNo]) throw new Error(`Hold ${holdNo} is not in the stowage plan.`);
     const vd = v.data();
@@ -387,4 +390,36 @@ export async function editTrip(trip, f, reason) {
   await logAction("edit trip", `${trip.deliveryNo || ""} ${trip.truckNo} | ` +
     changes.map(c => `${c.field}: ${c.from} → ${c.to}`).join(", ") + ` | reason: ${reason.trim()}`);
   return changes;
+}
+
+// ---- Truck -> hold assignment (per vessel, kept until Shipping/Admin changes it) ----
+export async function setTruckHolds(vessel, changes) {
+  const { updateDoc, deleteField } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+  const upd = {}, txt = [];
+  for (const [truck, hold] of Object.entries(changes)) {
+    const no = cleanTruckNo(truck);
+    upd[`truckHolds.${no}`] = hold ? hold : deleteField();
+    txt.push(`${no} → ${hold || "any hold"}`);
+  }
+  if (!txt.length) return;
+  await updateDoc(doc(db, "vessels", vessel.id), upd);
+  await logAction("truck assignment", `${vessel.name} | ${txt.join(", ")}`);
+}
+
+// Shipping lets an assigned truck use any hold for its current trip only.
+export async function allowAnyHold(trip, allow) {
+  const { updateDoc, deleteField } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+  const me = window.__profile;
+  await updateDoc(doc(db, "trips", trip.id), allow
+    ? { anyHold: true, anyHoldBy: me.name, askHold: deleteField() }
+    : { askHold: { ...(trip.askHold || {}), denied: true, deniedBy: me.name } });
+  await logAction(allow ? "allow any hold" : "deny other hold", `${trip.deliveryNo || ""} ${trip.truckNo}`);
+}
+
+// The tally asks Shipping, from the discharge screen.
+export async function askOtherHold(trip) {
+  const { updateDoc } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+  const me = window.__profile;
+  await updateDoc(doc(db, "trips", trip.id), { askHold: { by: me.name, at: Timestamp.now(), denied: false } });
+  await logAction("ask other hold", `${trip.deliveryNo || ""} ${trip.truckNo}`);
 }

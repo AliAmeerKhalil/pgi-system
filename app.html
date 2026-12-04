@@ -140,6 +140,20 @@
       <div class="error" id="seqHoldMsg"></div>
     </div>
     <div class="card mt">
+      <h2>Truck assignments</h2>
+      <p class="muted">An assigned truck can only be discharged into its hold, trip after trip, until you change it. "Allow any hold" lets it use another hold for its current trip only.</p>
+      <div class="banner" id="askBox" style="display:none"></div>
+      <div class="grid">
+        <div><label>Assign the ticked trucks to</label><select id="taBulkHold"></select></div>
+        <div><button class="btn" id="taBulk">Apply to ticked</button></div>
+      </div>
+      <div style="overflow-x:auto"><table class="mt"><thead><tr><th><input type="checkbox" id="taAll" style="width:auto"></th><th>Truck</th><th>Status</th>
+        <th>Assigned hold</th><th>This trip</th></tr></thead><tbody id="taRows"></tbody></table></div>
+      <div class="actions mt"><input id="taNew" placeholder="Truck no. not in the list" style="max-width:200px"><button class="btn small light" id="taAdd">Add truck</button></div>
+      <div class="error" id="taMsg"></div>
+    </div>
+
+    <div class="card mt">
       <h2>Loading sequence</h2>
       <p class="muted">Quantities in MT. Hold targets in the stowage plan are the total of the steps. Finished steps are locked.</p>
       <div style="overflow-x:auto"><table class="rep" id="seqTable"></table></div>
@@ -451,7 +465,7 @@
   import { listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
     from "./js/reports.js";
   import { manualTrip, editTrip, STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
-           checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped,
+           checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped, setTruckHolds, allowAnyHold, askOtherHold,
            previewBackfill, applyBackfill } from "./js/trips.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -840,7 +854,8 @@
     liveSkips = await listSkips().catch(() => []);
     drawCarrier();
     watchVessel(v.id, (nv) => { liveVessel = nv; drawStatus(); drawHolds(); drawSeq(); drawSeqBanner(); });
-    watchOpenTrips(v.id, (list) => { openTrips = list; drawWaiting(); drawTracking(); drawDischarge(); });
+    watchOpenTrips(v.id, (list) => { openTrips = list; drawWaiting(); drawTracking(); drawDischarge(); drawSeq();
+      if ($("disStep2").style.display !== "none") drawDisHolds(); drawSeqBanner(); });
     setInterval(() => { drawStatus(); drawWaiting(); drawTracking(); }, 60000);   // shift label and 1h+ colours
   }
 
@@ -1141,7 +1156,7 @@
         <td>${esc(t.deliveryNo || "—")}</td>
         <td>${esc(carrierLabel(t))}</td>
         <td>${t.netKg ? wn(t.netKg) : "—"}</td>
-        <td>${esc(t.holdNo || "—")}</td>
+        <td>${esc(t.holdNo || ((liveVessel?.truckHolds || {})[t.truckNo] ? "→ " + liveVessel.truckHolds[t.truckNo] : "—"))}</td>
         <td>${fmtTime(t.pgiAt || t.inAt)}</td>
         <td class="actions">
           ${t.status === "loaded" && me.role !== "visitor" ? `<button class="btn small light" data-tik="${t.id}">Ticket</button>` : ""}
@@ -1334,6 +1349,7 @@
 
   // ---- Discharge (stevedore + shipping + admin) ----
   let disTripId = null, disHold = null;
+  const assignedOf = (t) => (liveVessel?.truckHolds || {})[t.truckNo] || "";
   function drawDischarge() {
     const list = openTrips.filter(t => t.status === "loaded")
       .sort((a, b) => (a.pgiAt?.toMillis() || 0) - (b.pgiAt?.toMillis() || 0));
@@ -1341,7 +1357,8 @@
     $("disRows").innerHTML = list.length ? list.map(t => `
       <tr class="${t.held ? "r-held" : "r-loaded"} ${t.id === disTripId ? "sel" : ""}" ${t.held ? "" : `data-trip="${t.id}"`} style="cursor:${t.held ? "not-allowed" : "pointer"}">
         <td><input type="radio" name="disPick" ${t.id === disTripId ? "checked" : ""} ${t.held ? "disabled" : ""}></td>
-        <td><b>${esc(t.truckNo)}</b>${t.trimming ? ' <span class="st trim">TRIM</span>' : ""}</td>
+        <td><b>${esc(t.truckNo)}</b>${t.trimming ? ' <span class="st trim">TRIM</span>' : ""}
+          ${assignedOf(t) ? (t.anyHold ? ` <span class="st loaded">any hold</span>` : ` <span class="st held">→ Hold ${esc(assignedOf(t))}</span>`) : ""}</td>
         <td>${esc(t.deliveryNo || "")}</td>
         <td>${wn(t.netKg)}</td>
         <td>${fmtTime(t.pgiAt)}</td>
@@ -1357,9 +1374,20 @@
     const t = openTrips.find(x => x.id === disTripId);
     if (!t) return;
     $("disTitle2").textContent = `2. Choose the hold for ${t.truckNo} (${w(t.netKg)})`;
-    const list = holdList().filter(h => !h.seqOn || h.open);
-    $("disHolds").innerHTML = list.length ? list.map(h => holdCard(h, true, h.no === disHold, t.netKg)).join("")
-      : `<span class="muted">${holdList().length ? "No open holds. Ask Shipping to open a hold." : "No stowage plan. Shipping must add the holds first."}</span>`;
+    const a = assignedOf(t), restricted = a && !t.anyHold;
+    const list = holdList().filter(h => (!h.seqOn || h.open) && (!restricted || h.no === a));
+    let note = "";
+    if (restricted) {
+      const ask = t.askHold;
+      note = `<div class="banner" style="margin-bottom:10px">Truck ${esc(t.truckNo)} is assigned to Hold ${esc(a)}.
+        ${ask && !ask.denied ? " Waiting for Shipping to answer…" : ask && ask.denied ? ` Shipping (${esc(ask.deniedBy || "")}) said no.` : ""}
+        <button class="btn small light" id="disAsk">Ask Shipping for another hold</button></div>`;
+    } else if (a && t.anyHold) note = `<div class="banner" style="margin-bottom:10px">Any hold allowed for this trip by ${esc(t.anyHoldBy || "Shipping")}.</div>`;
+    $("disHolds").innerHTML = note + (list.length ? list.map(h => holdCard(h, true, h.no === disHold, t.netKg)).join("")
+      : `<span class="muted">${restricted ? `Hold ${esc(a)} is closed. Ask Shipping to open it or allow another hold.`
+          : holdList().length ? "No open holds. Ask Shipping to open a hold." : "No stowage plan. Shipping must add the holds first."}</span>`);
+    const ab = $("disAsk");
+    if (ab) ab.onclick = async () => { try { await askOtherHold(t); } catch (ex) { alert(ex.message); } };
   }
   $("disRows").addEventListener("click", (e) => {
     const row = e.target.closest("tr[data-trip]");
@@ -1414,8 +1442,12 @@
     const b = $("seqBanner");
     const onTab = ["sec-dis", "sec-seq", "sec-track"].some(id => $(id)?.classList.contains("active"));
     const done = ["admin", "shipping", "stevedore"].includes(me.role) && liveVessel ? holdList().filter(h => h.complete) : [];
-    b.textContent = done.length ? `Hold ${done.map(h => h.no).join(", ")} complete — check with Shipping.` : "";
-    b.style.display = onTab && done.length ? "" : "none";
+    const asks = ["admin", "shipping"].includes(me.role) ? openTrips.filter(t => t.askHold && !t.askHold.denied && !t.anyHold) : [];
+    const parts = [];
+    if (done.length) parts.push(`Hold ${done.map(h => h.no).join(", ")} complete — check with Shipping.`);
+    if (asks.length) parts.push(`Tally asks for another hold: ${asks.map(t => t.truckNo).join(", ")} — answer in Sequence tab.`);
+    b.textContent = parts.join("  ");
+    b.style.display = onTab && parts.length ? "" : "none";
   }
 
   // ---- Loading sequence (shipping + admin) ----
@@ -1448,6 +1480,7 @@
     }).join("") : `<span class="muted">No holds yet. Add them in the sequence below.</span>`;
     if (!seqDraft) seqDraft = seqFromVessel(v);
     drawSeqTable();
+    drawAssign();
   }
   function drawSeqTable() {
     const v = liveVessel, d = seqDraft;
@@ -1473,6 +1506,53 @@
     $("seqSum").textContent = `Steps total ${mt(grand)} MT + trimming ${mt(v.trimmingKg || 0)} MT = ${mt(plannedWithTrim)} MT. Vessel total: ${mt(v.totalKg)} MT` +
       (plannedWithTrim !== v.totalKg ? ` — difference ${mt(v.totalKg - plannedWithTrim)} MT` : " ✓");
   }
+  // ---- Truck assignments ----
+  let taExtra = [];   // trucks added by hand that are not in the system right now
+  function drawAssign() {
+    const v = liveVessel, th = v.truckHolds || {};
+    const holds = Object.keys(v.holds || {}).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const opts = (sel) => `<option value="">Any hold</option>` + holds.map(n => `<option ${n === sel ? "selected" : ""}>${esc(n)}</option>`).join("");
+    $("taBulkHold").innerHTML = opts("");
+    const trucks = [...new Set([...openTrips.map(t => t.truckNo), ...Object.keys(th), ...taExtra])].sort();
+    const tripOf = (no) => openTrips.find(t => t.truckNo === no);
+    $("taRows").innerHTML = trucks.length ? trucks.map(no => {
+      const t = tripOf(no), a = th[no], closed = a && v.holds?.[a] && (v.sequence || []).length && v.trimPhase !== "trimming" && !v.holds[a].open;
+      return `<tr class="${closed ? "r-late" : ""}"><td><input type="checkbox" data-tack="${esc(no)}" style="width:auto"></td><td><b>${esc(no)}</b></td>
+        <td>${t ? STATUS[t.status] : "—"}</td>
+        <td><select data-tasel="${esc(no)}" style="width:120px">${opts(a)}</select>${closed ? ' <span class="st late">hold closed</span>' : ""}</td>
+        <td>${a && t ? (t.anyHold ? `<span class="st loaded">any hold (${esc(t.anyHoldBy || "")})</span>`
+                       : `<button class="btn small light" data-taany="${t.id}">Allow any hold — this trip</button>`) : ""}</td></tr>`;
+    }).join("") : `<tr><td colspan="5" class="muted">No trucks in the system.</td></tr>`;
+    // Requests from the tally
+    const asks = openTrips.filter(t => t.askHold && !t.askHold.denied && !t.anyHold);
+    $("askBox").style.display = asks.length ? "" : "none";
+    $("askBox").innerHTML = asks.map(t => `Tally (${esc(t.askHold.by)}) asks: truck <b>${esc(t.truckNo)}</b> (assigned Hold ${esc(th[t.truckNo] || "")}) → another hold
+      <button class="btn small" data-askok="${t.id}">Allow</button> <button class="btn small light" data-askno="${t.id}">Deny</button>`).join("<br>");
+  }
+  const taAct = async (fn) => { const m = $("taMsg"); m.className = "error"; m.textContent = "";
+    try { await fn(); m.className = "error ok"; m.textContent = "Saved."; } catch (ex) { m.textContent = ex.message; } };
+  $("taRows").addEventListener("change", (e) => {
+    const no = e.target.dataset.tasel; if (!no) return;
+    taAct(() => setTruckHolds(liveVessel, { [no]: e.target.value }));
+  });
+  $("taRows").addEventListener("click", (e) => {
+    const t = openTrips.find(x => x.id === e.target.dataset.taany); if (!t) return;
+    if (confirm(`Allow truck ${t.truckNo} to use any hold for its current trip?`)) taAct(() => allowAnyHold(t, true));
+  });
+  $("askBox").addEventListener("click", (e) => {
+    const id = e.target.dataset.askok || e.target.dataset.askno; const t = openTrips.find(x => x.id === id); if (!t) return;
+    taAct(() => allowAnyHold(t, !!e.target.dataset.askok));
+  });
+  $("taAll").onchange = () => document.querySelectorAll("[data-tack]").forEach(c => c.checked = $("taAll").checked);
+  $("taBulk").onclick = () => {
+    const ticked = [...document.querySelectorAll("[data-tack]:checked")].map(c => c.dataset.tack);
+    if (!ticked.length) { $("taMsg").textContent = "Tick at least one truck."; return; }
+    const h = $("taBulkHold").value;
+    if (!confirm(`Set ${ticked.length} trucks to ${h ? "Hold " + h : "any hold"}?`)) return;
+    taAct(() => setTruckHolds(liveVessel, Object.fromEntries(ticked.map(n => [n, h]))));
+  };
+  $("taAdd").onclick = () => { const n = cleanTruckNo($("taNew").value); if (n && !taExtra.includes(n)) taExtra.push(n); $("taNew").value = ""; drawAssign(); };
+
   $("seqTable").addEventListener("input", (e) => {
     const t = e.target;
     if (t.dataset.sc) { const [i, n] = t.dataset.sc.split("|"); seqDraft.rows[i].holds[n] = t.value;
