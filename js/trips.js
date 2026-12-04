@@ -326,3 +326,65 @@ export async function manualTrip(vessel, f) {
   await logAction("manual trip", `${dn} | ${truckNo} | net ${net} kg | hold ${f.holdNo} | PGI ${f.pgiAt.toLocaleString("en-GB")} | discharged ${f.disAt.toLocaleString("en-GB")}`);
   return { dn, net };
 }
+
+// ---- Admin: correct a weighed trip. Totals per vessel and hold are moved to match,
+// and every change (old -> new) is kept on the trip and in the activity log.
+export async function editTrip(trip, f, reason) {
+  if (!reason || !reason.trim()) throw new Error("Enter the reason for the correction");
+  checkLateTime(f.pgiAt);
+  if (f.disAt) { checkLateTime(f.disAt); if (f.disAt < f.pgiAt) throw new Error("Discharge time can't be before the PGI time"); }
+  const tripRef = doc(db, "trips", trip.id), vesselRef = doc(db, "vessels", trip.vesselId);
+  let changes = [];
+  await runTransaction(db, async (tx) => {
+    const t = await tx.get(tripRef), v = await tx.get(vesselRef);
+    if (!t.exists()) throw new Error("This trip no longer exists");
+    const o = t.data(), vd = v.data(), holds = vd.holds || {};
+    if (!["loaded", "discharged"].includes(o.status)) throw new Error("Only weighed trips can be corrected here");
+    const n = {
+      truckNo: cleanTruckNo(f.truckNo), emptyKg: f.emptyKg, grossKg: f.grossKg, carrierType: f.carrierType,
+      skipNo: f.skipNo || "", carrierKg: f.carrierKg, trimming: !!f.trimming
+    };
+    n.netKg = n.grossKg - n.emptyKg - n.carrierKg;
+    if (!/^[A-Z0-9-]{1,12}$/.test(n.truckNo)) throw new Error("Truck number: letters, numbers or - only");
+    if (n.netKg <= 0) throw new Error("Net weight is zero or less. Check the weights.");
+    const disc = o.status === "discharged";
+    if (!disc && n.truckNo !== o.truckNo) throw new Error("The truck number can only be corrected after the truck is discharged");
+    if (disc) { n.holdNo = f.holdNo; if (!holds[n.holdNo]) throw new Error(`Hold ${n.holdNo} is not in the stowage plan`); }
+
+    const fmt = (x) => x && x.toDate ? x.toDate().toLocaleString("en-GB") : x instanceof Date ? x.toLocaleString("en-GB") : x;
+    for (const k of Object.keys(n)) if (o[k] !== n[k]) changes.push({ field: k, from: o[k] ?? "", to: n[k] });
+    const newPgi = Timestamp.fromDate(f.pgiAt);
+    if (!o.pgiAt || o.pgiAt.toMillis() !== newPgi.toMillis()) changes.push({ field: "pgiAt", from: fmt(o.pgiAt), to: fmt(f.pgiAt) });
+    let newDis = null;
+    if (disc && f.disAt) {
+      newDis = Timestamp.fromDate(f.disAt);
+      if (!o.dischargedAt || o.dischargedAt.toMillis() !== newDis.toMillis()) changes.push({ field: "dischargedAt", from: fmt(o.dischargedAt), to: fmt(f.disAt) });
+    }
+    if (!changes.length) throw new Error("Nothing was changed");
+
+    // Move the totals: take the old trip out, put the corrected one in.
+    const vu = { loadedKg: (vd.loadedKg || 0) - o.netKg + n.netKg };
+    const trimDelta = (n.trimming ? n.netKg : 0) - (o.trimming ? o.netKg : 0);
+    if (trimDelta) vu.trimLoadedKg = Math.max(0, (vd.trimLoadedKg || 0) + trimDelta);
+    if (disc) {
+      const add = (no, key, kg) => {
+        const path = `holds.${no}.${key}`;
+        const base = vu[path] ?? (holds[no]?.[key] || 0);
+        vu[path] = base + kg;
+      };
+      add(o.holdNo, "loadedKg", -o.netKg); add(n.holdNo, "loadedKg", n.netKg);
+      if (o.trimming) add(o.holdNo, "trimKg", -o.netKg);
+      if (n.trimming) add(n.holdNo, "trimKg", n.netKg);
+      if (holds[o.holdNo]?.open) add(o.holdNo, "openLoadedKg", -o.netKg);
+      if (holds[n.holdNo]?.open) add(n.holdNo, "openLoadedKg", n.netKg);
+    }
+    tx.update(vesselRef, vu);
+    const edit = { by: window.__profile?.name || "", at: Timestamp.now(), reason: reason.trim(),
+                   changes: changes.map(c => ({ field: c.field, from: String(c.from), to: String(c.to) })) };
+    tx.update(tripRef, { ...n, pgiAt: newPgi, ...(newDis ? { dischargedAt: newDis } : {}),
+                         edited: true, edits: [...(o.edits || []), edit] });
+  });
+  await logAction("edit trip", `${trip.deliveryNo || ""} ${trip.truckNo} | ` +
+    changes.map(c => `${c.field}: ${c.from} → ${c.to}`).join(", ") + ` | reason: ${reason.trim()}`);
+  return changes;
+}

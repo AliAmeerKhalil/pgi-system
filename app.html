@@ -193,6 +193,26 @@
     </div>
   </section>
 
+  <dialog id="editDlg" style="width:min(640px,94vw)">
+    <h3 id="eTitle"></h3>
+    <div class="grid">
+      <div><label>Truck number</label><input id="eTruck"></div>
+      <div><label>Truck empty (<span class="u"></span>)</label><input id="eEmpty" type="number" step="any"></div>
+      <div><label>Payload</label><select id="eCarrier"><option value="skip">Skip</option><option value="container">Container</option><option value="none">None</option></select></div>
+      <div><label>Skip no. / payload weight (KG)</label><div style="display:flex;gap:6px"><input id="eSkip" placeholder="skip no."><input id="eCKg" type="number" step="any" placeholder="KG"></div></div>
+      <div><label>Gross (<span class="u"></span>)</label><input id="eGross" type="number" step="any"></div>
+      <div><label>PGI date and time</label><input id="ePgi" type="datetime-local"></div>
+      <div id="eHoldWrap"><label>Hold</label><select id="eHold"></select></div>
+      <div id="eDisWrap"><label>Discharge date and time</label><input id="eDis" type="datetime-local"></div>
+      <div><label style="display:flex;gap:6px;align-items:center;color:var(--ink);margin-top:28px"><input type="checkbox" id="eTrim" style="width:auto"> Trimming truck</label></div>
+    </div>
+    <div class="net" id="eNet"></div>
+    <label>Reason for the correction</label><input id="eReason">
+    <div class="hint" id="eHist"></div>
+    <div class="actions mt"><button class="btn" id="eSave">Save correction</button><button class="btn light" id="eCancel">Cancel</button></div>
+    <div class="error" id="eMsg"></div>
+  </dialog>
+
   <dialog id="choice"><form method="dialog"><h3 id="chTitle"></h3><p class="muted" id="chText"></p>
     <div class="actions mt" id="chBtns"></div></form></dialog>
 
@@ -387,7 +407,7 @@
            stepOpenPlan, openStep } from "./js/settings.js";
   import { listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
     from "./js/reports.js";
-  import { manualTrip, STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
+  import { manualTrip, editTrip, STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
            checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped,
            previewBackfill, applyBackfill } from "./js/trips.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
@@ -1811,13 +1831,77 @@
       <td><b>${esc(t.truckNo)}</b></td><td>${STATUS[t.status]}</td><td>${payloadName(t)} ${esc(t.skipNo || "")}</td>
       <td>${wn(t.grossKg)}</td><td>${wn(t.emptyKg)}</td><td>${wn(t.netKg)}</td><td>${dt(t.pgiAt)}</td>
       <td>${esc(t.pgiByName || "")}</td><td>${esc(t.holdNo || "—")}</td><td>${dt(t.dischargedAt)}</td>
-      <td>${me.role !== "visitor" ? `<button class="btn small light" data-stik="${t.id}">Ticket</button>` : ""}</td></tr>`).join("")
+      <td class="actions">${me.role !== "visitor" ? `<button class="btn small light" data-stik="${t.id}">Ticket</button>` : ""}
+        ${me.role === "admin" && ["loaded", "discharged"].includes(t.status) ? `<button class="btn small" data-sedit="${t.id}">Edit</button>` : ""}
+        ${t.edited ? '<span class="st held" title="Corrected by admin">EDITED</span>' : ""}</td></tr>`).join("")
       || `<tr><td colspan="12" class="muted">No trips match.</td></tr>`;
   };
   $("sRows").addEventListener("click", (e) => {
     const t = searchRes.find(x => x.id === e.target.dataset.stik);
     if (t) printTicket(t, repVessels.find(v => v.id === repTripsFor), true);
+    const te = searchRes.find(x => x.id === e.target.dataset.sedit);
+    if (te) openEdit(te);
   });
+
+  // ---- Admin: correct a trip ----
+  let editing = null, editSkips = [], editSettings = null, editVessel = null;
+  const toLocalInput = (ts) => { if (!ts) return ""; const d = ts.toDate(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+  async function openEdit(t) {
+    editing = t;
+    editSettings = editSettings || await getSettings();
+    editSkips = await listSkips();
+    const v = (await getCurrentVessel()) || {};
+    editVessel = v.id === t.vesselId ? v : repVessels.find(x => x.id === t.vesselId);
+    $("eTitle").textContent = `Correct ${t.deliveryNo || ""} — ${t.truckNo} (${STATUS[t.status]})`;
+    $("eTruck").value = t.truckNo; $("eEmpty").value = fromKg(t.emptyKg); $("eGross").value = fromKg(t.grossKg);
+    $("eCarrier").value = t.carrierType || "none"; $("eSkip").value = t.skipNo || ""; $("eCKg").value = t.carrierKg || 0;
+    $("ePgi").value = toLocalInput(t.pgiAt); $("eTrim").checked = !!t.trimming;
+    const disc = t.status === "discharged";
+    $("eHoldWrap").style.display = $("eDisWrap").style.display = disc ? "" : "none";
+    const holds = Object.keys(editVessel?.holds || {}).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    $("eHold").innerHTML = holds.map(n => `<option ${n === t.holdNo ? "selected" : ""}>${esc(n)}</option>`).join("");
+    $("eDis").value = toLocalInput(t.dischargedAt);
+    $("eReason").value = ""; $("eMsg").textContent = "";
+    $("eHist").innerHTML = (t.edits || []).map(x => `Earlier correction by ${esc(x.by)}: ${x.changes.map(c => `${esc(c.field)} ${esc(c.from)} → ${esc(c.to)}`).join(", ")} (${esc(x.reason)})`).join("<br>");
+    drawEditNet();
+    $("editDlg").showModal();
+  }
+  // Payload weight follows the payload type / skip number; it can also be typed directly.
+  function editPayloadFromType() {
+    const type = $("eCarrier").value;
+    if (type === "none") $("eCKg").value = 0;
+    else if (type === "container") $("eCKg").value = editSettings.containerDefaultKg;
+    else if (editSettings.skipMode === "default") $("eCKg").value = editSettings.skipDefaultKg;
+    else { const k = editSkips.find(x => x.no === $("eSkip").value.trim().toUpperCase()); if (k) $("eCKg").value = k.weightKg; }
+    drawEditNet();
+  }
+  function drawEditNet() {
+    const n = toKg($("eGross").value) - toKg($("eEmpty").value) - Math.round(Number($("eCKg").value || 0));
+    $("eNet").textContent = `Net: ${w(n)}` + (editing ? `  (was ${w(editing.netKg)})` : "");
+    $("eNet").className = "net" + (n <= 0 ? " over" : "");
+  }
+  $("eCarrier").onchange = editPayloadFromType;
+  $("eSkip").oninput = editPayloadFromType;
+  ["eGross", "eEmpty", "eCKg"].forEach(id => $(id).oninput = drawEditNet);
+  $("eCancel").onclick = () => $("editDlg").close();
+  $("eSave").onclick = async () => {
+    const msg = $("eMsg"); msg.className = "error"; msg.textContent = "";
+    try {
+      if (!$("ePgi").value) throw new Error("Enter the PGI time");
+      const f = { truckNo: $("eTruck").value, emptyKg: toKg($("eEmpty").value), grossKg: toKg($("eGross").value),
+                  carrierType: $("eCarrier").value, skipNo: $("eCarrier").value === "skip" ? $("eSkip").value.trim().toUpperCase() : "",
+                  carrierKg: Math.round(Number($("eCKg").value || 0)), trimming: $("eTrim").checked,
+                  pgiAt: new Date($("ePgi").value), holdNo: $("eHold").value, disAt: $("eDis").value ? new Date($("eDis").value) : null };
+      if (!confirm("Save this correction? Totals for the vessel and holds will be updated.")) return;
+      $("eSave").disabled = true;
+      const ch = await editTrip(editing, f, $("eReason").value);
+      $("editDlg").close();
+      await loadRepTrips(true);
+      $("sGo").click();
+      alert(`Saved: ${ch.map(c => c.field).join(", ")} corrected.`);
+    } catch (ex) { msg.textContent = ex.message; }
+    $("eSave").disabled = false;
+  };
   $("sCsv").onclick = () => {
     if (!searchRes.length) { alert("Run a search first."); return; }
     const v = repVessels.find(x => x.id === repTripsFor);
