@@ -144,7 +144,7 @@ export async function closeVessel(vessel, clearTrucks) {
   const trucks = await getDocs(collection(db, "trucks"));
   const openIds = new Set(open.docs.map(d => d.id));
   const ops = [];
-  open.docs.forEach(d => ops.push(b => b.update(d.ref, { status: "cancelled", cancelledReason: "vessel closed" })));
+  open.docs.forEach(d => ops.push(b => b.update(d.ref, { status: "cancelled", cancelledReason: "vessel closed", updatedAt: serverTimestamp() })));
   trucks.docs.forEach(d => {
     if (clearTrucks) ops.push(b => b.delete(d.ref));
     else if (openIds.has(d.data().openTripId)) ops.push(b => b.update(d.ref, { openTripId: "" }));

@@ -64,7 +64,7 @@ export async function truckIn({ truckNo, emptyKg, tareDay }, vessel) {
       if (open.exists()) throw new Error(`Truck ${truckNo} is already in the system (${STATUS[open.data().status]}).`);
     }
     tx.set(tripRef, {
-      vesselId: vessel.id, truckNo, emptyKg, tareDay, carrierType: "", skipNo: "", carrierKg: 0,
+      updatedAt: serverTimestamp(), vesselId: vessel.id, truckNo, emptyKg, tareDay, carrierType: "", skipNo: "", carrierKg: 0,
       status: "truck_in", inAt: serverTimestamp(), inBy: auth.currentUser.uid, inByName: me.name
     });
     tx.set(truckRef, { emptyKg, tareDay, openTripId: tripRef.id, updatedAt: serverTimestamp() }, { merge: true });
@@ -108,7 +108,7 @@ export async function pgi(trip, grossKg, payload, override = null, at = null) {
     trimming = vd.trimPhase === "trimming";
     tx.set(counterRef, { next: next + 1 });
     tx.update(tripRef, {
-      deliveryNo: dn, trimming,
+      updatedAt: serverTimestamp(), deliveryNo: dn, trimming,
       grossKg, netKg: net, status: "loaded",
       carrierType: payload.carrierType, skipNo: payload.skipNo || "", carrierKg: payload.carrierKg,
       pgiAt: at ? Timestamp.fromDate(at) : serverTimestamp(), pgiBy: auth.currentUser.uid, pgiByName: me.name,
@@ -139,7 +139,8 @@ export async function deleteTrip(trip, reason, database = db) {
                              ...(d.trimming ? { trimLoadedKg: Math.max(0, (v.data().trimLoadedKg || 0) - d.netKg) } : {}) });
     }
     if (truck.exists() && truck.data().openTripId === trip.id) tx.update(truckRef, { openTripId: "" });
-    tx.delete(tripRef);
+    // Kept as "deleted" (not removed) so report copies on other PCs learn about it.
+    tx.update(tripRef, { status: "deleted", deletedFrom: d.status, deleteReason: reason, updatedAt: serverTimestamp(), deletedBy: window.__profile?.name || "" });
   });
   await logAction("delete trip", `${trip.deliveryNo ? trip.deliveryNo + " " : ""}${trip.truckNo} (${STATUS[trip.status]}${trip.netKg ? ", net " + trip.netKg + " kg" : ""}) | reason: ${reason}`);
 }
@@ -149,7 +150,7 @@ export async function editEmpty(trip, emptyKg, tareDay) {
   await runTransaction(db, async (tx) => {
     const t = await tx.get(doc(db, "trips", trip.id));
     if (!t.exists() || t.data().status !== "truck_in") throw new Error("Only trucks waiting for PGI can be edited.");
-    tx.update(doc(db, "trips", trip.id), { emptyKg, tareDay });
+    tx.update(doc(db, "trips", trip.id), { updatedAt: serverTimestamp(), emptyKg, tareDay });
     tx.update(doc(db, "trucks", trip.truckNo), { emptyKg, tareDay });
   });
   await logAction("edit empty weight", `${trip.truckNo}: ${trip.emptyKg} → ${emptyKg} kg`);
@@ -202,11 +203,11 @@ export async function setHold(trip, hold, reason = "") {
     const d = t.data();
     if (hold) {
       if (d.held) throw new Error("Already on hold.");
-      tx.update(ref, { held: true, holdReason: reason, heldBy: me.name, heldAt: serverTimestamp() });
+      tx.update(ref, { updatedAt: serverTimestamp(), held: true, holdReason: reason, heldBy: me.name, heldAt: serverTimestamp() });
     } else {
       if (!d.held) throw new Error("This truck is not on hold.");
       const mins = d.heldAt ? Math.round((Date.now() - d.heldAt.toMillis()) / 60000) : 0;
-      tx.update(ref, { held: false, releasedBy: me.name, releasedAt: serverTimestamp(),
+      tx.update(ref, { updatedAt: serverTimestamp(), held: false, releasedBy: me.name, releasedAt: serverTimestamp(),
                        heldMinutes: (d.heldMinutes || 0) + mins });
     }
   });
@@ -235,7 +236,7 @@ export async function discharge(trip, holdNo, deviation = "", at = null) {
     if ((vd.sequence || []).length && vd.trimPhase !== "trimming" && !holds[holdNo].open)
       throw new Error(`Hold ${holdNo} is closed. Ask Shipping to open it.`);
     const net = t.data().netKg;
-    tx.update(tripRef, { status: "discharged", holdNo, dischargedAt: at ? Timestamp.fromDate(at) : serverTimestamp(),
+    tx.update(tripRef, { updatedAt: serverTimestamp(), status: "discharged", holdNo, dischargedAt: at ? Timestamp.fromDate(at) : serverTimestamp(),
                          ...lateFields(at, "lateDischarge"),
                          dischargedBy: auth.currentUser.uid, dischargedByName: me.name,
                          ...(deviation ? { seqDeviation: deviation } : {}) });
@@ -243,7 +244,7 @@ export async function discharge(trip, holdNo, deviation = "", at = null) {
       ...(t.data().trimming ? { [`holds.${holdNo}.trimKg`]: (holds[holdNo].trimKg || 0) + net } : {}),
       ...(holds[holdNo].open ? { [`holds.${holdNo}.openLoadedKg`]: (holds[holdNo].openLoadedKg || 0) + net } : {}) });
     const td = truck.exists() ? truck.data() : {};
-    tx.set(nextRef, {
+    tx.set(nextRef, { updatedAt: serverTimestamp(), 
       vesselId: trip.vesselId, truckNo: trip.truckNo, emptyKg: td.emptyKg ?? t.data().emptyKg,
       tareDay: td.tareDay || "", carrierType: "", skipNo: "", carrierKg: 0, status: "truck_in",
       inAt: at ? Timestamp.fromDate(at) : serverTimestamp(), inBy: auth.currentUser.uid, inByName: me.name, auto: true
@@ -279,7 +280,7 @@ export async function applyBackfill(missing) {
   });
   for (let i = 0; i < missing.length; i += 400) {
     const b = writeBatch(db);
-    missing.slice(i, i + 400).forEach((t, k) => b.update(doc(db, "trips", t.id), { deliveryNo: "DN-" + (first + i + k), dnBackfilled: true }));
+    missing.slice(i, i + 400).forEach((t, k) => b.update(doc(db, "trips", t.id), { deliveryNo: "DN-" + (first + i + k), dnBackfilled: true, updatedAt: serverTimestamp() }));
     await b.commit();
   }
   await logAction("backfill delivery numbers", `${missing.length} trips: DN-${first} to DN-${first + missing.length - 1}`);
@@ -309,7 +310,7 @@ export async function manualTrip(vessel, f) {
     dn = "DN-" + next;
     tx.set(counterRef, { next: next + 1 });
     tx.set(tripRef, {
-      vesselId: vessel.id, truckNo, emptyKg: f.emptyKg, tareDay: "", status: "discharged",
+      updatedAt: serverTimestamp(), vesselId: vessel.id, truckNo, emptyKg: f.emptyKg, tareDay: "", status: "discharged",
       carrierType: f.carrierType, skipNo: f.skipNo || "", carrierKg: f.carrierKg,
       grossKg: f.grossKg, netKg: net, deliveryNo: dn, trimming: !!f.trimming,
       inAt: Timestamp.fromDate(f.pgiAt), inBy: auth.currentUser.uid, inByName: me.name,
@@ -384,7 +385,7 @@ export async function editTrip(trip, f, reason) {
     tx.update(vesselRef, vu);
     const edit = { by: window.__profile?.name || "", at: Timestamp.now(), reason: reason.trim(),
                    changes: changes.map(c => ({ field: c.field, from: String(c.from), to: String(c.to) })) };
-    tx.update(tripRef, { ...n, pgiAt: newPgi, ...(newDis ? { dischargedAt: newDis } : {}),
+    tx.update(tripRef, { ...n, updatedAt: serverTimestamp(), pgiAt: newPgi, ...(newDis ? { dischargedAt: newDis } : {}),
                          edited: true, edits: [...(o.edits || []), edit] });
   });
   await logAction("edit trip", `${trip.deliveryNo || ""} ${trip.truckNo} | ` +
@@ -411,8 +412,8 @@ export async function allowAnyHold(trip, allow) {
   const { updateDoc, deleteField } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
   const me = window.__profile;
   await updateDoc(doc(db, "trips", trip.id), allow
-    ? { anyHold: true, anyHoldBy: me.name, askHold: deleteField() }
-    : { askHold: { ...(trip.askHold || {}), denied: true, deniedBy: me.name } });
+    ? { updatedAt: serverTimestamp(), anyHold: true, anyHoldBy: me.name, askHold: deleteField() }
+    : { updatedAt: serverTimestamp(), askHold: { ...(trip.askHold || {}), denied: true, deniedBy: me.name } });
   await logAction(allow ? "allow any hold" : "deny other hold", `${trip.deliveryNo || ""} ${trip.truckNo}`);
 }
 
@@ -420,6 +421,6 @@ export async function allowAnyHold(trip, allow) {
 export async function askOtherHold(trip) {
   const { updateDoc } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
   const me = window.__profile;
-  await updateDoc(doc(db, "trips", trip.id), { askHold: { by: me.name, at: Timestamp.now(), denied: false } });
+  await updateDoc(doc(db, "trips", trip.id), { updatedAt: serverTimestamp(), askHold: { by: me.name, at: Timestamp.now(), denied: false } });
   await logAction("ask other hold", `${trip.deliveryNo || ""} ${trip.truckNo}`);
 }

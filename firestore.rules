@@ -10,7 +10,6 @@ service cloud.firestore {
     function isBootstrap() { return signedIn() && request.auth.uid == 'TrCcHOcMNBQJxuOLnoflBkWQgXG3'; }
     function isShipping() { return isActive() && me().role in ['admin', 'shipping']; }
     function hasRole(roleList) { return isActive() && me().role in roleList; }
-    function flag(m, k) { return (k in m) && m[k] == true; }
 
     // User profiles
     match /users/{uid} {
@@ -57,12 +56,12 @@ service cloud.firestore {
       allow read: if isActive();
       allow create: if (hasRole(['admin', 'weighbridge', 'shipping', 'stevedore'])
         && request.resource.data.status == 'truck_in' && request.resource.data.inBy == request.auth.uid)
-        || (isAdmin() && flag(request.resource.data, 'manualEntry'));
-      // Deleting is a status change ("deleted"); after PGI only the admin may do it.
+        || (isAdmin() && (('manualEntry' in request.resource.data) && request.resource.data.manualEntry == true));
+      // Deleting is a status change to deleted. After PGI only the admin may do it.
       allow update: if hasRole(['admin', 'weighbridge', 'shipping', 'stevedore'])
         && (request.resource.data.status != 'deleted' || isAdmin() || resource.data.status == 'truck_in')
-        && (isAdmin() || (flag(request.resource.data, 'lateEntry') == flag(resource.data, 'lateEntry')
-                          && flag(request.resource.data, 'lateDischarge') == flag(resource.data, 'lateDischarge')));
+        && (isAdmin() || ((('lateEntry' in request.resource.data) && request.resource.data.lateEntry == true) == (('lateEntry' in resource.data) && resource.data.lateEntry == true)
+                          && (('lateDischarge' in request.resource.data) && request.resource.data.lateDischarge == true) == (('lateDischarge' in resource.data) && resource.data.lateDischarge == true)));
       allow delete: if hasRole(['admin']) || (hasRole(['weighbridge']) && resource.data.status == 'truck_in');
     }
 
