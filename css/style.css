@@ -123,3 +123,7 @@ table.rep input { border: 1px solid var(--line); border-radius: 4px; padding: 4p
 /* v0.9.0: late entry */
 .latebox { margin-bottom: 12px; padding: 10px 14px; }
 .latebox.on { background: #fff4e0; border-color: #f3c27a; }
+
+/* v0.10.0: delays */
+.chip { display: inline-flex; align-items: center; gap: 6px; background: #e8edf4; border-radius: 14px; padding: 4px 6px 4px 12px; margin: 0 6px 6px 0; font-size: 13px; }
+.chip button { border: 0; background: #cfd8e3; border-radius: 50%; width: 20px; height: 20px; cursor: pointer; line-height: 1; }

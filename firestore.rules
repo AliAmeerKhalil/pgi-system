@@ -33,7 +33,7 @@ service cloud.firestore {
     // System settings (admin). The "current" doc points to the active vessel (shipping can set it).
     match /settings/{id} {
       allow read: if isActive();
-      allow write: if isAdmin() || (id == 'current' && isShipping());
+      allow write: if isAdmin() || ((id == 'current' || id == 'delayTypes') && isShipping());
     }
 
     // Vessels: shipping and admin create and edit; the weighbridge only moves the running totals.
@@ -74,6 +74,13 @@ service cloud.firestore {
     match /counters/{id} {
       allow read: if isActive();
       allow write: if hasRole(['admin', 'weighbridge']);
+    }
+
+    // Delay log (Shipping + Admin). Shipping can remove only its own lines.
+    match /delays/{id} {
+      allow read: if isActive();
+      allow create, update: if isShipping();
+      allow delete: if isAdmin() || (isShipping() && resource.data.by == request.auth.uid);
     }
 
     // Shift report remarks.

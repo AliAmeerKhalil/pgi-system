@@ -153,6 +153,47 @@
     </div>
   </section>
 
+  <!-- Shipping + Admin: delays -->
+  <section class="section" id="sec-delay">
+    <div class="card">
+      <h2>Record a delay</h2>
+      <div class="grid">
+        <div><label>Delay type</label><select id="dlType"></select></div>
+        <div><label>Remarks (crane no., truck no., details)</label><input id="dlRem"></div>
+      </div>
+      <div class="actions mt">
+        <button class="btn bad" id="dlStart">Start delay now</button>
+        <span class="muted" style="align-self:center">or enter the times:</span>
+      </div>
+      <div class="grid mt">
+        <div><label>From</label><input id="dlFrom" type="datetime-local"></div>
+        <div><label>To</label><input id="dlTo" type="datetime-local"></div>
+        <div><button class="btn" id="dlSave">Save delay</button></div>
+      </div>
+      <div class="error" id="dlMsg"></div>
+    </div>
+    <div class="card mt">
+      <h2>Delays — current vessel <span class="muted" id="dlTotal"></span></h2>
+      <div class="grid">
+        <div><label>From date</label><input id="dfFrom" type="date"></div>
+        <div><label>To date</label><input id="dfTo" type="date"></div>
+        <div><label>Delay type</label><select id="dfType"></select></div>
+        <div class="actions" style="align-self:end">
+          <button class="btn light" id="dfClear">Clear</button>
+          <button class="btn light" id="dfCsv">Excel</button>
+          <button class="btn" id="dfPdf">PDF</button>
+        </div>
+      </div>
+      <div class="hint" id="dfSum"></div>
+      <div style="overflow-x:auto"><table><thead><tr><th>No.</th><th>Delay</th><th>Date</th><th>From</th><th>To</th><th>Duration</th>
+        <th>Shift</th><th>Person in shift</th><th>Remarks</th><th></th></tr></thead><tbody id="dlRows"></tbody></table></div>
+    </div>
+    <div class="card mt" id="dlTypesCard" style="display:none">
+      <h2>Delay types</h2>
+      <div id="dlTypes"></div>
+    </div>
+  </section>
+
   <!-- Everyone: reports -->
   <section class="section" id="sec-rep">
     <div class="card">
@@ -405,6 +446,8 @@
            listSkips, saveSkip, deleteSkip, skipIsOverdue, saveHolds, closeVessel, setTrimPhase, saveTrimPlan,
            stepLocked, saveSequence, nextStepFor, openHold, closeHold, setAllowance,
            stepOpenPlan, openStep } from "./js/settings.js";
+  import { getDelayTypes, addDelayType, removeDelayType, addDelay, startDelay, endDelay, editDelay, deleteDelay, listDelays, fmtMin }
+    from "./js/delays.js";
   import { listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
     from "./js/reports.js";
   import { manualTrip, editTrip, STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
@@ -428,7 +471,7 @@
   if (me.role === "admin") tabs.push(["manual", "Manual entry"]);
   if (["admin", "shipping", "stevedore"].includes(me.role)) tabs.push(["dis", "Discharge"]);
   tabs.push(["track", "Tracking"], ["rep", "Reports"]);
-  if (["admin", "shipping"].includes(me.role)) tabs.push(["seq", "Sequence"], ["vessel", "Vessel"]);
+  if (["admin", "shipping"].includes(me.role)) tabs.push(["seq", "Sequence"], ["delay", "Delays"], ["vessel", "Vessel"]);
   if (me.role === "admin") tabs.push(["settings", "Settings"], ["users", "Users"]);
   tabs.push(["account", "My account"]);
   $("nav").innerHTML = tabs.map(([k, t]) => `<button data-k="${k}">${t}</button>`).join("");
@@ -440,6 +483,7 @@
     if (k === "settings") renderSettings();
     if (k === "home") renderHome();
     if (k === "rep") openReports();
+    if (k === "delay") renderDelays();
     const live = k === "weigh" || k === "track" || k === "dis" || k === "seq" || k === "manual";
     $("lateBox").style.display = me.role === "admin" && (k === "weigh" || k === "dis") ? "" : "none";
     if (k === "seq") seqDraft = null;
@@ -1495,6 +1539,154 @@
     } catch (ex) { msg.textContent = ex.message; }
   });
 
+  // ---- Delays (shipping + admin) ----
+  let dlVessel = null, dlTypes = [], dlList = [], dlSettings = null;
+  const NEW_TYPE = "__new__";
+  const hm = (ts) => ts ? ts.toDate().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "";
+  const dmy = (ts) => ts ? ts.toDate().toLocaleDateString("en-GB") : "";
+  async function renderDelays() {
+    dlVessel = await getCurrentVessel();
+    dlSettings = await getSettings();
+    dlTypes = await getDelayTypes();
+    drawDelayTypes();
+    if (!dlVessel) { $("dlRows").innerHTML = `<tr><td colspan="10" class="muted">No active vessel.</td></tr>`; return; }
+    dlList = await listDelays(dlVessel.id);
+    drawDelayTypes();
+    drawDelays();
+  }
+  function drawDelayTypes() {
+    const cur = $("dlType").value;
+    $("dlType").innerHTML = `<option value="">— choose —</option>` + dlTypes.map(t => `<option ${t === cur ? "selected" : ""}>${esc(t)}</option>`).join("") +
+      `<option value="${NEW_TYPE}">+ Add a new type…</option>`;
+    $("dlTypesCard").style.display = me.role === "admin" ? "" : "none";
+    const curF = $("dfType").value;
+    const allTypes = [...new Set([...dlTypes, ...dlList.map(d => d.type)])];
+    $("dfType").innerHTML = `<option value="">All types</option>` + allTypes.map(t => `<option ${t === curF ? "selected" : ""}>${esc(t)}</option>`).join("");
+    $("dlTypes").innerHTML = dlTypes.map((t, i) => `<span class="chip">${esc(t)} <button data-dlrm="${i}" title="Remove">×</button></span>`).join("");
+  }
+  // Filter by date (the date each line starts) and type.
+  function dlFiltered() {
+    const f = $("dfFrom").value, t = $("dfTo").value, ty = $("dfType").value;
+    return dlList.map((d, i) => ({ d, i })).filter(({ d }) => {
+      const day = d.startAt ? ymdLocal(d.startAt.toDate()) : ymdLocal(new Date());
+      return (!f || day >= f) && (!t || day <= t) && (!ty || d.type === ty);
+    });
+  }
+  function drawDelays() {
+    const rows = dlFiltered();
+    const total = dlList.filter(d => !d.running).reduce((a, d) => a + (d.minutes || 0), 0);
+    $("dlTotal").textContent = `(${dlList.length} lines · total ${fmtMin(total)} h)`;
+    const fTot = rows.filter(r => !r.d.running).reduce((a, r) => a + (r.d.minutes || 0), 0);
+    const byType = {};
+    rows.forEach(({ d }) => { if (!d.running) byType[d.type] = (byType[d.type] || 0) + d.minutes; });
+    $("dfSum").textContent = `Showing ${rows.length} lines · ${fmtMin(fTot)} h` +
+      (Object.keys(byType).length ? " — " + Object.entries(byType).map(([k, v]) => `${k}: ${fmtMin(v)}`).join(" · ") : "");
+    $("dlRows").innerHTML = rows.length ? rows.map(({ d, i }) => {
+      const mine = me.role === "admin" || d.by === me.uid;
+      return `<tr class="${d.running ? "r-held" : ""}">
+        <td>${d.no}${d.continued ? " (cont.)" : ""}</td><td>${esc(d.type)}</td><td>${dmy(d.startAt)}</td><td>${hm(d.startAt)}</td>
+        <td>${d.running ? '<span class="st late">running</span>' : hm(d.endAt)}</td>
+        <td>${d.running ? "" : fmtMin(d.minutes)}</td><td>${esc(d.shiftName || "")}</td><td>${esc(d.byName || "")}</td><td>${esc(d.remarks || "")}</td>
+        <td class="actions">${d.running ? `<button class="btn small" data-dlend="${i}">End delay</button>` : ""}
+          ${mine && !d.running ? `<button class="btn small light" data-dled="${i}">Edit</button>` : ""}
+          ${mine ? `<button class="btn small bad" data-dldel="${i}">Delete</button>` : ""}</td></tr>`;
+    }).join("") : `<tr><td colspan="10" class="muted">No delays match.</td></tr>`;
+  }
+  ["dfFrom", "dfTo", "dfType"].forEach(id => $(id).addEventListener("change", drawDelays));
+  $("dfClear").onclick = () => { $("dfFrom").value = $("dfTo").value = $("dfType").value = ""; drawDelays(); };
+  const dlTitle = () => {
+    const f = $("dfFrom").value, t = $("dfTo").value, ty = $("dfType").value;
+    return `Delays ${dlVessel?.name || ""}${f || t ? ` ${f || "start"} to ${t || "today"}` : ""}${ty ? " " + ty : ""}`.replace(/[\\/:*?"<>|]+/g, "-");
+  };
+  const dlRowData = (d) => [d.no, d.type, dmy(d.startAt), hm(d.startAt), d.running ? "running" : hm(d.endAt),
+                             d.running ? "" : fmtMin(d.minutes), d.shiftName || "", d.byName || "", d.remarks || ""];
+  const DL_HEAD = ["No.", "Delay description", "Date", "Time from", "Time to", "Duration", "Shift", "Person in shift", "Remarks"];
+  $("dfCsv").onclick = () => {
+    const rows = dlFiltered();
+    if (!rows.length) { alert("No delays to export."); return; }
+    const tot = rows.filter(r => !r.d.running).reduce((a, r) => a + r.d.minutes, 0);
+    downloadCsv(dlTitle() + ".csv", DL_HEAD, [...rows.map(r => dlRowData(r.d)), [], ["", "TOTAL DELAY", "", "", "", fmtMin(tot)]]);
+  };
+  $("dfPdf").onclick = async () => {
+    const rows = dlFiltered();
+    if (!rows.length) { alert("No delays to export."); return; }
+    const btn = $("dfPdf"); btn.disabled = true;
+    try {
+      await loadPdfLib();
+      const pdf = new window.jspdf.jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+      const W = pdf.internal.pageSize.getWidth(), H = pdf.internal.pageSize.getHeight();
+      pdf.setFont("helvetica", "bold"); pdf.setFontSize(16); pdf.text("DELAY REPORT", 12, 16);
+      pdf.setFontSize(10); pdf.setFont("helvetica", "normal");
+      const f = $("dfFrom").value, t = $("dfTo").value, ty = $("dfType").value;
+      pdf.text(`Vessel: ${dlVessel.name} - ${dlVessel.cargo}`, 12, 24);
+      pdf.text(`Period: ${f || "start of vessel"} to ${t || "today"}   Type: ${ty || "All"}`, 12, 30);
+      try { pdf.addImage(await logoDataUrl(), "JPEG", W - 12 - 42, 8, 42, 20); } catch (e) {}
+      const tot = rows.filter(r => !r.d.running).reduce((a, r) => a + r.d.minutes, 0), byType = {};
+      rows.forEach(({ d }) => { if (!d.running) byType[d.type] = (byType[d.type] || 0) + d.minutes; });
+      const bold = { fontStyle: "bold", fillColor: [240, 240, 240] };
+      pdf.autoTable({ startY: 36, theme: "grid", margin: { left: 12, right: 12 },
+        styles: { fontSize: 9, halign: "center", valign: "middle", textColor: 0, lineColor: 0, lineWidth: 0.2, cellPadding: 2 },
+        headStyles: { fillColor: [230, 230, 230], textColor: 0, fontStyle: "bold", fontSize: 8 },
+        head: [DL_HEAD.map(h => h.toUpperCase())],
+        body: [...rows.map(r => { const x = dlRowData(r.d); x[8] = { content: x[8], styles: { halign: "left" } }; return x; }),
+               [{ content: "TOTAL DELAY", colSpan: 5, styles: bold }, { content: fmtMin(tot), styles: bold },
+                { content: Object.entries(byType).map(([k, v]) => `${k}: ${fmtMin(v)}`).join("  |  "), colSpan: 3, styles: { ...bold, halign: "left" } }]],
+        columnStyles: { 8: { cellWidth: 60 } } });
+      pdf.setFontSize(8);
+      pdf.text(`Prepared by ${me.name} - ${new Date().toLocaleString("en-GB")}`, 12, H - 8);
+      pdf.text(`PGI System ${APP_VERSION}`, W - 12, H - 8, { align: "right" });
+      pdf.save(dlTitle() + ".pdf");
+      logAction("delay report PDF", dlTitle());
+    } catch (ex) { alert(ex.message); }
+    btn.disabled = false;
+  };
+  $("dlType").onchange = async () => {
+    if ($("dlType").value !== NEW_TYPE) return;
+    const r = await ask("New delay type", "It will be added to the list for everyone.", [{ id: "t", label: "Delay type" }]);
+    $("dlType").value = "";
+    if (!r) return;
+    try { dlTypes = await addDelayType(r.t, dlTypes); drawDelayTypes(); $("dlType").value = r.t.trim().replace(/\s+/g, " "); }
+    catch (ex) { alert(ex.message); }
+  };
+  $("dlTypes").addEventListener("click", async (e) => {
+    const i = e.target.dataset.dlrm; if (i === undefined) return;
+    if (!confirm(`Remove "${dlTypes[i]}" from the list? Delays already recorded keep their type.`)) return;
+    dlTypes = await removeDelayType(dlTypes[i], dlTypes); drawDelayTypes();
+  });
+  const dlAct = async (fn, ok) => {
+    const msg = $("dlMsg"); msg.className = "error"; msg.textContent = "";
+    try { await fn(); msg.className = "error ok"; msg.textContent = ok; await renderDelays(); }
+    catch (ex) { msg.textContent = ex.message; }
+  };
+  $("dlStart").onclick = () => dlAct(async () => {
+    if (!dlVessel) throw new Error("No active vessel");
+    await startDelay(dlVessel, dlSettings.shifts, $("dlType").value, $("dlRem").value.trim());
+    $("dlRem").value = "";
+  }, "Delay started. Press End delay when work restarts.");
+  $("dlSave").onclick = () => dlAct(async () => {
+    if (!dlVessel) throw new Error("No active vessel");
+    if (!$("dlFrom").value || !$("dlTo").value) throw new Error("Enter both times, or use Start delay now");
+    const nos = await addDelay(dlVessel, dlSettings.shifts, $("dlType").value, new Date($("dlFrom").value),
+                               new Date($("dlTo").value), $("dlRem").value.trim());
+    $("dlFrom").value = $("dlTo").value = $("dlRem").value = "";
+    return nos;
+  }, "Delay saved.");
+  $("dlRows").addEventListener("click", async (e) => {
+    const ds = e.target.dataset;
+    const d = dlList[ds.dlend ?? ds.dled ?? ds.dldel];
+    if (!d) return;
+    if (ds.dlend !== undefined && confirm(`End delay #${d.no} (${d.type}) now?`)) await dlAct(() => endDelay(dlVessel, dlSettings.shifts, d), "Delay ended.");
+    if (ds.dldel !== undefined && confirm(`Delete delay #${d.no} (${d.type})?`)) await dlAct(() => deleteDelay(dlVessel, d), "Delay deleted.");
+    if (ds.dled !== undefined) {
+      const r = await ask(`Edit delay #${d.no}`, "Type must be one from the list. Times as day/month/year hour:minute.", [
+        { id: "type", label: "Delay type", value: d.type }, { id: "from", label: "From", type: "datetime-local", value: toLocalInput(d.startAt) },
+        { id: "to", label: "To", type: "datetime-local", value: toLocalInput(d.endAt) }, { id: "rem", label: "Remarks", value: d.remarks || "", required: false }]);
+      if (!r) return;
+      if (!dlTypes.includes(r.type)) { alert("Choose a type that is in the list (add it first if it's new)."); return; }
+      await dlAct(() => editDelay(dlVessel, dlSettings.shifts, d, r.type, new Date(r.from), new Date(r.to), r.rem), "Delay updated.");
+    }
+  });
+
   // ---- Reports (everyone) ----
   let repVessels = [], repSettings = null, repTrips = [], repTripsFor = null, repShift = null;
   const ymdLocal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -1547,7 +1739,8 @@
       const range = shiftRange(repSettings.shifts, date, shift);
       const rep = buildShiftReport(repTrips, vessel.holds || {}, range.start, range.end);
       const notes = await getNotes(vessel.id, date, shift);
-      repShift = { vessel, date, shift, range, rep, notes, list: shiftTrips(repTrips, range.start, range.end) };
+      const delays = (await listDelays(vessel.id)).filter(x => !x.running && x.shiftDate === date && x.shiftName === shift);
+      repShift = { vessel, date, shift, range, rep, notes, delays, list: shiftTrips(repTrips, range.start, range.end) };
       drawShiftReport();
     } catch (ex) { $("rOut").innerHTML = `<div class="error">${esc(ex.message)}</div>`; }
   };
@@ -1605,6 +1798,7 @@
       ${rep.pending.length ? `<p class="mt"><b>Loaded, not yet discharged at end of shift:</b> ${rep.pending.length} trucks, ${mt(rep.pending.reduce((a, t) => a + t.netKg, 0))} MT
         (${rep.pending.map(t => esc(t.truckNo)).join(", ")})</p>` : ""}
       ${trimSummaryHtml("rep")}
+      ${delaysHtml("rep")}
       <div class="actions mt">
         ${canNote ? `<button class="btn light" id="rSaveNotes">Save remarks</button>` : ""}
         <button class="btn" id="rPdf">Save PDF</button>
@@ -1648,6 +1842,20 @@
       <thead><tr><th>Hold</th><th>Plan (MT)</th><th>Loaded (MT)</th><th>Left (MT)</th></tr></thead><tbody>
       ${holds.map(n => `<tr><td>${esc(n)}</td><td>${plan[n] ? mt3(plan[n]) : "—"}</td><td>${mt3(done[n] || 0)}</td><td>${plan[n] ? mt3(plan[n] - (done[n] || 0)) : "—"}</td></tr>`).join("")}
       <tr class="tot"><td>TOTAL</td><td>${mt3(tp)}</td><td>${mt3(td)}</td><td>${mt3(tp - td)}</td></tr></tbody></table>`;
+  }
+
+  function delaysHtml(cls) {
+    const ds = repShift.delays || [];
+    if (!ds.length) return "";
+    const tot = ds.reduce((a, x) => a + x.minutes, 0);
+    const byType = {};
+    ds.forEach(x => byType[x.type] = (byType[x.type] || 0) + x.minutes);
+    return `<h3 style="margin:14px 0 6px">DELAYS</h3><table class="${cls}">
+      <thead><tr><th>No.</th><th>Delay description</th><th>Date</th><th>Time from</th><th>Time to</th><th>Duration</th><th>Shift</th><th>Person in shift</th><th>Remarks</th></tr></thead><tbody>
+      ${ds.map(x => `<tr><td>${x.no}</td><td>${esc(x.type)}</td><td>${dmy(x.startAt)}</td><td>${hm(x.startAt)}</td><td>${hm(x.endAt)}</td>
+        <td>${fmtMin(x.minutes)}</td><td>${esc(x.shiftName)}</td><td>${esc(x.byName || "")}</td><td class="rm">${esc(x.remarks || "")}</td></tr>`).join("")}
+      <tr class="tot"><td colspan="5">TOTAL DELAY</td><td>${fmtMin(tot)}</td><td colspan="3" class="rm">${Object.entries(byType).map(([k, v]) => `${esc(k)}: ${fmtMin(v)}`).join(" · ")}</td></tr>
+      </tbody></table>`;
   }
 
   function currentNotes() {
@@ -1697,6 +1905,8 @@
       </tbody></table>
       ${rep.pending.length ? `<p>Loaded, not yet discharged at end of shift: ${rep.pending.length} trucks, ${mt3(rep.pending.reduce((a, t) => a + t.netKg, 0))} MT</p>` : ""}
       ${trimSummaryHtml("r")}
+      ${repShift.delays.length ? `<div style="page-break-before:always"></div><h1>DELAY SHEET</h1>
+        <p>${esc(vessel.name)} — ${esc(shift)} ${d}/${m}/${y}</p>${delaysHtml("r")}` : ""}
       <div class="foot"><span>Prepared by ${esc(me.name)} — ${new Date().toLocaleString("en-GB")}</span><span>PGI System ${APP_VERSION}</span></div>`;
     const name = `Loading Report ${vessel.name} ${date} ${shift}`.replace(/[\\/:*?"<>|]+/g, "-");
     return { css, body, name };
@@ -1789,6 +1999,24 @@
                  ["TOTAL", mt3(tp), mt3(td), mt3(tp - td)].map(c => ({ content: c, styles: { fontStyle: "bold", fillColor: [240, 240, 240] } }))] });
         yPos = pdf.lastAutoTable.finalY + 6;
       }
+      const ds = repShift.delays || [];
+      if (ds.length) {
+        pdf.addPage();
+        pdf.setFont("helvetica", "bold"); pdf.setFontSize(16); pdf.text("DELAY SHEET", 12, 16);
+        pdf.setFontSize(10); pdf.setFont("helvetica", "normal");
+        pdf.text(`${vessel.name} - ${shift} ${d}/${m}/${y}`, 12, 23);
+        const tot = ds.reduce((a, x) => a + x.minutes, 0), byType = {};
+        ds.forEach(x => byType[x.type] = (byType[x.type] || 0) + x.minutes);
+        pdf.autoTable({ ...grid, startY: 28,
+          head: [["NO.", "DELAY DESCRIPTION", "DATE", "TIME FROM", "TIME TO", "DURATION", "SHIFT", "PERSON IN SHIFT", "REMARKS"]],
+          body: [...ds.map(x => [x.no, x.type, dmy(x.startAt), hm(x.startAt), hm(x.endAt), fmtMin(x.minutes), x.shiftName, x.byName || "",
+                                 { content: x.remarks || "", styles: { halign: "left" } }]),
+                 [{ content: "TOTAL DELAY", colSpan: 5 }, fmtMin(tot),
+                  { content: Object.entries(byType).map(([k, v]) => `${k}: ${fmtMin(v)}`).join("  |  "), colSpan: 3, styles: { halign: "left" } }]
+                   .map(c => typeof c === "object" ? { ...c, styles: { ...(c.styles || {}), fontStyle: "bold", fillColor: [240, 240, 240] } }
+                                                   : { content: c, styles: { fontStyle: "bold", fillColor: [240, 240, 240] } })],
+          columnStyles: { 8: { cellWidth: 60 } } });
+      }
       pdf.setFont("helvetica", "normal"); pdf.setFontSize(8);
       const H = pdf.internal.pageSize.getHeight();
       pdf.text(`Prepared by ${me.name} - ${new Date().toLocaleString("en-GB")}`, 12, H - 8);
@@ -1805,6 +2033,10 @@
     const notes = currentNotes();
     const rows = shiftReportRows().map(r => [r.no, r.label, r.c.count, mt(r.c.kg), r.c.totCount, mt(r.c.totKg),
       r.first ? mt(r.target) : "", r.first ? mt(r.balance) : "", r.first ? notes[r.no] || "" : ""]);
+    if ((repShift.delays || []).length) {
+      rows.push([], ["No.", "Delay description", "Date", "Time from", "Time to", "Duration", "Shift", "Person in shift", "Remarks"]);
+      repShift.delays.forEach(x => rows.push([x.no, x.type, dmy(x.startAt), hm(x.startAt), hm(x.endAt), fmtMin(x.minutes), x.shiftName, x.byName || "", x.remarks || ""]));
+    }
     rows.push([], ["Delivery no.", "Trimming", "Truck", "Payload", "Net (MT)", "Hold", "PGI", "Discharged", "By"]);
     list.forEach(t => rows.push([t.deliveryNo || "", t.trimming ? "Yes" : "No", t.truckNo, `${payloadName(t)} ${t.skipNo || ""}`.trim(), mt(t.netKg), t.holdNo, dt(t.pgiAt), dt(t.dischargedAt), t.dischargedByName || ""]));
     downloadCsv(`Loading report ${vessel.name} ${date} ${shift}.csv`,
