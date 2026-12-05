@@ -144,8 +144,9 @@
       <p class="muted">An assigned truck can only be discharged into its hold, trip after trip, until you change it. "Allow any hold" lets it use another hold for its current trip only.</p>
       <div class="banner" id="askBox" style="display:none"></div>
       <div class="grid">
-        <div><label>Assign the ticked trucks to</label><select id="taBulkHold"></select></div>
-        <div><button class="btn" id="taBulk">Apply to ticked</button></div>
+        <div style="grid-column:span 2"><label>Assign the ticked trucks to</label><div id="taBulkHold"></div></div>
+        <div class="actions" style="align-self:end"><button class="btn light" id="taBulk">Apply to ticked</button>
+          <button class="btn" id="taBulkRsv">Apply and reserve</button></div>
       </div>
       <div style="overflow-x:auto"><table class="mt"><thead><tr><th><input type="checkbox" id="taAll" style="width:auto"></th><th>Truck</th><th>Status</th>
         <th>Assigned hold</th><th>This trip</th></tr></thead><tbody id="taRows"></tbody></table></div>
@@ -459,13 +460,13 @@
   import { getSettings, saveSettings, shiftEnd, getCurrentVessel, createVessel, updateVessel,
            listSkips, saveSkip, deleteSkip, skipIsOverdue, saveHolds, closeVessel, setTrimPhase, saveTrimPlan,
            stepLocked, saveSequence, nextStepFor, openHold, closeHold, setAllowance,
-           stepOpenPlan, openStep } from "./js/settings.js";
+           stepOpenPlan, openStep, resumeHold, setHoldStep, setHoldReserved } from "./js/settings.js";
   import { getDelayTypes, addDelayType, removeDelayType, addDelay, startDelay, endDelay, editDelay, deleteDelay, listDelays, fmtMin }
     from "./js/delays.js";
   import { lastLoadReads, listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
     from "./js/reports.js";
   import { manualTrip, editTrip, STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
-           checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped, setTruckHolds, allowAnyHold, askOtherHold,
+           checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped, setTruckHolds, allowAnyHold, askOtherHold, holdsOf,
            previewBackfill, applyBackfill } from "./js/trips.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -1156,7 +1157,7 @@
         <td>${esc(t.deliveryNo || "—")}</td>
         <td>${esc(carrierLabel(t))}</td>
         <td>${t.netKg ? wn(t.netKg) : "—"}</td>
-        <td>${esc(t.holdNo || ((liveVessel?.truckHolds || {})[t.truckNo] ? "→ " + liveVessel.truckHolds[t.truckNo] : "—"))}</td>
+        <td>${esc(t.holdNo || (holdsOf(liveVessel, t.truckNo).length ? "→ " + holdsOf(liveVessel, t.truckNo).join(", ") : "—"))}</td>
         <td>${fmtTime(t.pgiAt || t.inAt)}</td>
         <td class="actions">
           ${t.status === "loaded" && me.role !== "visitor" ? `<button class="btn small light" data-tik="${t.id}">Ticket</button>` : ""}
@@ -1349,7 +1350,7 @@
 
   // ---- Discharge (stevedore + shipping + admin) ----
   let disTripId = null, disHold = null;
-  const assignedOf = (t) => (liveVessel?.truckHolds || {})[t.truckNo] || "";
+  const assignedOf = (t) => holdsOf(liveVessel, t.truckNo).join(", ");
   function drawDischarge() {
     const list = openTrips.filter(t => t.status === "loaded")
       .sort((a, b) => (a.pgiAt?.toMillis() || 0) - (b.pgiAt?.toMillis() || 0));
@@ -1374,8 +1375,11 @@
     const t = openTrips.find(x => x.id === disTripId);
     if (!t) return;
     $("disTitle2").textContent = `2. Choose the hold for ${t.truckNo} (${w(t.netKg)})`;
-    const a = assignedOf(t), restricted = a && !t.anyHold;
-    const list = holdList().filter(h => (!h.seqOn || h.open) && (!restricted || h.no === a));
+    const a = assignedOf(t), mine = holdsOf(liveVessel, t.truckNo), restricted = mine.length && !t.anyHold;
+    const reserved = (no) => !!liveVessel.holds?.[no]?.reserved;
+    // Assigned: only its holds. Not assigned: any open hold except reserved ones. Shipping's one-trip "any hold": all open holds.
+    const list = holdList().filter(h => (!h.seqOn || h.open) &&
+      (t.anyHold ? true : restricted ? mine.includes(h.no) : !reserved(h.no)));
     let note = "";
     if (restricted) {
       const ask = t.askHold;
@@ -1384,7 +1388,7 @@
         <button class="btn small light" id="disAsk">Ask Shipping for another hold</button></div>`;
     } else if (a && t.anyHold) note = `<div class="banner" style="margin-bottom:10px">Any hold allowed for this trip by ${esc(t.anyHoldBy || "Shipping")}.</div>`;
     $("disHolds").innerHTML = note + (list.length ? list.map(h => holdCard(h, true, h.no === disHold, t.netKg)).join("")
-      : `<span class="muted">${restricted ? `Hold ${esc(a)} is closed. Ask Shipping to open it or allow another hold.`
+      : `<span class="muted">${restricted ? `Hold ${esc(a)} ${mine.length > 1 ? "are" : "is"} closed. Ask Shipping to open it or allow another hold.`
           : holdList().length ? "No open holds. Ask Shipping to open a hold." : "No stowage plan. Shipping must add the holds first."}</span>`);
     const ab = $("disAsk");
     if (ab) ab.onclick = async () => { try { await askOtherHold(t); } catch (ex) { alert(ex.message); } };
@@ -1465,15 +1469,20 @@
     const hl = holdList();
     $("seqHolds").innerHTML = hl.length ? hl.map(h => {
       const nxt = nextStepFor(v, h.no);
-      const state = h.complete ? "COMPLETE" : h.open ? "OPEN" : "CLOSED";
+      const paused = !h.open && v.holds[h.no]?.paused;
+      const state = h.complete ? "COMPLETE" : h.open ? "OPEN" : paused ? "PAUSED" : "CLOSED";
+      const stepTxt = h.openStep !== null && h.openStep !== undefined ? "Step " + (h.openStep + 1) : "Outside plan";
       return `<div class="hold ${h.complete ? "cmp" : h.open ? "" : "full"}">
-        <div class="hn">Hold ${esc(h.no)} <span class="st ${h.complete ? "late" : h.open ? "loaded" : ""}">${state}</span></div>
-        ${h.open ? `<div class="hv">${h.openStep !== null && h.openStep !== undefined ? "Step " + (h.openStep + 1) : "Outside plan"}: ${wn(h.openKg)} / ${w(h.allowKg)}</div>` : ""}
+        <div class="hn">Hold ${esc(h.no)} <span class="st ${h.complete ? "late" : h.open ? "loaded" : paused ? "held" : ""}">${state}</span></div>
+        ${h.open || paused ? `<div class="hv">${stepTxt}: ${wn(h.openKg)} / ${w(h.allowKg)}</div>` : ""}
         <div class="hv">Total: ${wn(h.loadedKg)} / ${w(h.targetKg)}</div>
         <div class="hv">${nxt ? `Next in plan: Step ${nxt.step + 1} — ${w(nxt.qtyKg)}` : "No more steps in plan"}</div>
         <div class="actions mt">
-          ${nxt ? `<button class="btn small" data-sopen="${esc(h.no)}">${h.open ? "Open next step" : "Open"}</button>` : ""}
+          ${paused ? `<button class="btn small" data-sres="${esc(h.no)}">Resume ${stepTxt.toLowerCase()}</button>` : ""}
+          ${nxt ? `<button class="btn small ${paused ? "light" : ""}" data-sopen="${esc(h.no)}">${h.open || paused ? "Open next step" : "Open"}</button>` : ""}
           <button class="btn small light" data-sfree="${esc(h.no)}">Open other qty</button>
+          <button class="btn small ${v.holds[h.no]?.reserved ? "" : "light"}" data-srsv="${esc(h.no)}">${v.holds[h.no]?.reserved ? "Reserved ✓" : "Reserve"}</button>
+          ${(v.sequence || []).some(st => st.holds?.[h.no] > 0) ? `<button class="btn small light" data-sstepset="${esc(h.no)}">Set step…</button>` : ""}
           ${h.open ? `<button class="btn small light" data-sqty="${esc(h.no)}">Change qty</button>
                       <button class="btn small bad" data-sclose="${esc(h.no)}">Close</button>` : ""}
         </div></div>`;
@@ -1511,29 +1520,35 @@
   function drawAssign() {
     const v = liveVessel, th = v.truckHolds || {};
     const holds = Object.keys(v.holds || {}).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    const opts = (sel) => `<option value="">Any hold</option>` + holds.map(n => `<option ${n === sel ? "selected" : ""}>${esc(n)}</option>`).join("");
-    $("taBulkHold").innerHTML = opts("");
+    const boxes = (key, sel) => holds.map(n => `<label class="hk ${v.holds[n]?.reserved ? "rsv" : ""}"><input type="checkbox" ${key}="${esc(n)}" ${sel.includes(n) ? "checked" : ""}> ${esc(n)}</label>`).join("");
+    const bulkSel = [...document.querySelectorAll("[data-tabulk]:checked")].map(c => c.dataset.tabulk);
+    $("taBulkHold").innerHTML = boxes("data-tabulk", bulkSel) + `<span class="muted"> (none ticked = any hold)</span>`;
     const trucks = [...new Set([...openTrips.map(t => t.truckNo), ...Object.keys(th), ...taExtra])].sort();
     const tripOf = (no) => openTrips.find(t => t.truckNo === no);
+    const seqOn = (v.sequence || []).length && v.trimPhase !== "trimming";
     $("taRows").innerHTML = trucks.length ? trucks.map(no => {
-      const t = tripOf(no), a = th[no], closed = a && v.holds?.[a] && (v.sequence || []).length && v.trimPhase !== "trimming" && !v.holds[a].open;
+      const t = tripOf(no), a = holdsOf(v, no);
+      const closed = a.length && seqOn && a.every(h => !v.holds?.[h]?.open);
       return `<tr class="${closed ? "r-late" : ""}"><td><input type="checkbox" data-tack="${esc(no)}" style="width:auto"></td><td><b>${esc(no)}</b></td>
         <td>${t ? STATUS[t.status] : "—"}</td>
-        <td><select data-tasel="${esc(no)}" style="width:120px">${opts(a)}</select>${closed ? ' <span class="st late">hold closed</span>' : ""}</td>
-        <td>${a && t ? (t.anyHold ? `<span class="st loaded">any hold (${esc(t.anyHoldBy || "")})</span>`
+        <td><span data-tarow="${esc(no)}">${holds.map(n => `<label class="hk ${v.holds[n]?.reserved ? "rsv" : ""}"><input type="checkbox" data-tah="${esc(no)}|${esc(n)}" ${a.includes(n) ? "checked" : ""}> ${esc(n)}</label>`).join("")}</span>
+          ${a.length ? "" : '<span class="muted">any hold</span>'}${closed ? ' <span class="st late">holds closed</span>' : ""}</td>
+        <td>${a.length && t ? (t.anyHold ? `<span class="st loaded">any hold (${esc(t.anyHoldBy || "")})</span>`
                        : `<button class="btn small light" data-taany="${t.id}">Allow any hold — this trip</button>`) : ""}</td></tr>`;
     }).join("") : `<tr><td colspan="5" class="muted">No trucks in the system.</td></tr>`;
     // Requests from the tally
     const asks = openTrips.filter(t => t.askHold && !t.askHold.denied && !t.anyHold);
     $("askBox").style.display = asks.length ? "" : "none";
-    $("askBox").innerHTML = asks.map(t => `Tally (${esc(t.askHold.by)}) asks: truck <b>${esc(t.truckNo)}</b> (assigned Hold ${esc(th[t.truckNo] || "")}) → another hold
+    $("askBox").innerHTML = asks.map(t => `Tally (${esc(t.askHold.by)}) asks: truck <b>${esc(t.truckNo)}</b> (assigned Hold ${esc(holdsOf(v, t.truckNo).join(", "))}) → another hold
       <button class="btn small" data-askok="${t.id}">Allow</button> <button class="btn small light" data-askno="${t.id}">Deny</button>`).join("<br>");
   }
   const taAct = async (fn) => { const m = $("taMsg"); m.className = "error"; m.textContent = "";
     try { await fn(); m.className = "error ok"; m.textContent = "Saved."; } catch (ex) { m.textContent = ex.message; } };
   $("taRows").addEventListener("change", (e) => {
-    const no = e.target.dataset.tasel; if (!no) return;
-    taAct(() => setTruckHolds(liveVessel, { [no]: e.target.value }));
+    const key = e.target.dataset.tah; if (!key) return;
+    const no = key.split("|")[0];
+    const sel = [...document.querySelectorAll(`[data-tah^="${CSS.escape(no)}|"]:checked`)].map(c => c.dataset.tah.split("|")[1]);
+    taAct(() => setTruckHolds(liveVessel, { [no]: sel }));
   });
   $("taRows").addEventListener("click", (e) => {
     const t = openTrips.find(x => x.id === e.target.dataset.taany); if (!t) return;
@@ -1547,9 +1562,21 @@
   $("taBulk").onclick = () => {
     const ticked = [...document.querySelectorAll("[data-tack]:checked")].map(c => c.dataset.tack);
     if (!ticked.length) { $("taMsg").textContent = "Tick at least one truck."; return; }
-    const h = $("taBulkHold").value;
-    if (!confirm(`Set ${ticked.length} trucks to ${h ? "Hold " + h : "any hold"}?`)) return;
-    taAct(() => setTruckHolds(liveVessel, Object.fromEntries(ticked.map(n => [n, h]))));
+    const hs = [...document.querySelectorAll("[data-tabulk]:checked")].map(c => c.dataset.tabulk);
+    if (!confirm(`Set ${ticked.length} trucks to ${hs.length ? "Hold " + hs.join(", ") : "any hold"}?`)) return;
+    taAct(() => setTruckHolds(liveVessel, Object.fromEntries(ticked.map(n => [n, hs]))));
+  };
+  // One step: assign the ticked trucks to the ticked holds and make those holds reserved for them.
+  $("taBulkRsv").onclick = () => {
+    const ticked = [...document.querySelectorAll("[data-tack]:checked")].map(c => c.dataset.tack);
+    const hs = [...document.querySelectorAll("[data-tabulk]:checked")].map(c => c.dataset.tabulk);
+    if (!ticked.length || !hs.length) { $("taMsg").textContent = "Tick the trucks and at least one hold."; return; }
+    if (!confirm(`Assign ${ticked.length} trucks to Hold ${hs.join(", ")} and reserve ${hs.length > 1 ? "these holds" : "this hold"}?\n\n` +
+                 `Only trucks assigned to ${hs.length > 1 ? "them" : "it"} will be able to discharge there.`)) return;
+    taAct(async () => {
+      await setTruckHolds(liveVessel, Object.fromEntries(ticked.map(n => [n, hs])));
+      for (const h of hs) if (!liveVessel.holds?.[h]?.reserved) await setHoldReserved(liveVessel, h, true);
+    });
   };
   $("taAdd").onclick = () => { const n = cleanTruckNo($("taNew").value); if (n && !taExtra.includes(n)) taExtra.push(n); $("taNew").value = ""; drawAssign(); };
 
@@ -1615,7 +1642,40 @@
                             [{ id: "q", label: "New quantity (MT)", type: "number", value: v.holds[ds.sqty].allowKg / 1000 }]);
         if (r) await setAllowance(v, ds.sqty, r.q);
       }
-      if (ds.sclose && confirm(`Close Hold ${ds.sclose}? The tally won't be able to choose it.`)) await closeHold(v, ds.sclose);
+      if (ds.sres) await resumeHold(v, ds.sres);
+      if (ds.srsv) {
+        const on = !v.holds[ds.srsv]?.reserved;
+        if (confirm(on ? `Reserve Hold ${ds.srsv}? Only trucks assigned to it will be able to discharge there.`
+                       : `Open Hold ${ds.srsv} to all trucks again?`)) await setHoldReserved(v, ds.srsv, on);
+      }
+      if (ds.sstepset) {
+        const no = ds.sstepset, seq = v.sequence || [];
+        const steps = seq.map((st, i) => st.holds?.[no] > 0 ? i : -1).filter(i => i >= 0);
+        const r1 = await ask(`Set the current step for Hold ${no}`,
+          `Steps with a quantity for this hold: ${steps.map(i => `${i + 1} (${w(seq[i].holds[no])})`).join(", ")}`,
+          [{ id: "step", label: "Step number", type: "number", value: steps[0] + 1 }]);
+        if (!r1) return;
+        const step = Number(r1.step) - 1;
+        if (!steps.includes(step)) throw new Error(`Hold ${no} has no quantity in step ${r1.step}`);
+        // Suggest what is already in the hold for that step: total loaded minus the earlier steps.
+        const before = seq.slice(0, step).reduce((a, st) => a + (st.holds?.[no] || 0), 0);
+        const guess = Math.min(seq[step].holds[no], Math.max(0, (v.holds[no]?.loadedKg || 0) - before));
+        const r2 = await ask(`Hold ${no} — step ${step + 1}`,
+          `Plan for this step: ${w(seq[step].holds[no])}. Hold total loaded: ${w(v.holds[no]?.loadedKg || 0)}. ` +
+          `Suggested amount already loaded in this step: ${w(guess)}. The hold will be PAUSED; press Resume to open it.`,
+          [{ id: "kg", label: `Already loaded in this step (${unit})`, type: "number", value: fromKg(guess) }]);
+        if (!r2) return;
+        await setHoldStep(v, no, step, toKg(r2.kg));
+      }
+      if (ds.sclose) {
+        const h = holdList().find(x => x.no === ds.sclose);
+        const c = await choose(`Close Hold ${ds.sclose}`, h && h.complete
+            ? "This hold reached its quantity. Finish the step?"
+            : `Loaded ${w(h?.openKg || 0)} of ${w(h?.allowKg || 0)}. Pause it to carry on with the same step later, or finish the step now?`,
+          h && h.complete ? [["finish", "Finish step"], ["pause", "Pause"], ["cancel", "Cancel"]]
+                          : [["pause", "Pause (continue later)"], ["finish", "Finish step"], ["cancel", "Cancel"]]);
+        if (c === "pause" || c === "finish") await closeHold(v, ds.sclose, c === "pause");
+      }
     } catch (ex) { msg.textContent = ex.message; }
   });
 

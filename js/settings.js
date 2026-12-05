@@ -204,7 +204,7 @@ export function stepLocked(vessel, i) {
   if (!holds.length) return false;
   return holds.every(([no]) => {
     const h = vessel.holds?.[no] || {};
-    return (h.seqPtr ?? -1) > i || ((h.seqPtr ?? -1) === i && !h.open);
+    return (h.seqPtr ?? -1) > i || ((h.seqPtr ?? -1) === i && !h.open && !h.paused);
   });
 }
 
@@ -266,17 +266,26 @@ export async function openHold(vessel, no, qtyMt, step, reason = "") {
   if (!(allow > 0)) throw new Error("Enter the quantity to load");
   const h = vessel.holds?.[no] || {};
   await updateDoc(doc(db, "vessels", vessel.id), {
-    [`holds.${no}.open`]: true, [`holds.${no}.allowKg`]: allow, [`holds.${no}.openLoadedKg`]: 0,
+    [`holds.${no}.open`]: true, [`holds.${no}.paused`]: false, [`holds.${no}.allowKg`]: allow, [`holds.${no}.openLoadedKg`]: 0,
     [`holds.${no}.openStep`]: step ?? null, [`holds.${no}.seqPtr`]: step ?? (h.seqPtr ?? -1)
   });
   await logAction("open hold", `${vessel.name} | hold ${no} | ${allow / 1000} MT` +
     (step !== null && step !== undefined ? ` | step ${step + 1}` : " | outside plan") + (reason ? ` | ${reason}` : ""));
 }
 
-export async function closeHold(vessel, no, reason = "") {
+// pause = true: closed for now, Resume carries on with the same step and count.
+// pause = false: the step is finished for this hold.
+export async function closeHold(vessel, no, pause = true, reason = "") {
   const h = vessel.holds?.[no] || {};
-  await updateDoc(doc(db, "vessels", vessel.id), { [`holds.${no}.open`]: false });
-  await logAction("close hold", `${vessel.name} | hold ${no} | loaded ${(h.openLoadedKg || 0) / 1000} of ${(h.allowKg || 0) / 1000} MT` + (reason ? ` | ${reason}` : ""));
+  await updateDoc(doc(db, "vessels", vessel.id), { [`holds.${no}.open`]: false, [`holds.${no}.paused`]: !!pause });
+  await logAction(pause ? "pause hold" : "close hold (step finished)",
+    `${vessel.name} | hold ${no} | loaded ${(h.openLoadedKg || 0) / 1000} of ${(h.allowKg || 0) / 1000} MT` + (reason ? ` | ${reason}` : ""));
+}
+
+export async function resumeHold(vessel, no) {
+  const h = vessel.holds?.[no] || {};
+  await updateDoc(doc(db, "vessels", vessel.id), { [`holds.${no}.open`]: true, [`holds.${no}.paused`]: false });
+  await logAction("resume hold", `${vessel.name} | hold ${no} | ${(h.openLoadedKg || 0) / 1000} of ${(h.allowKg || 0) / 1000} MT so far`);
 }
 
 export async function setAllowance(vessel, no, qtyMt) {
@@ -305,9 +314,28 @@ export async function openStep(vessel, i) {
   if (!open.length) throw new Error("No hold in this step can be opened now");
   const upd = {};
   open.forEach(({ no, qtyKg }) => Object.assign(upd, {
-    [`holds.${no}.open`]: true, [`holds.${no}.allowKg`]: qtyKg, [`holds.${no}.openLoadedKg`]: 0,
+    [`holds.${no}.open`]: true, [`holds.${no}.paused`]: false, [`holds.${no}.allowKg`]: qtyKg, [`holds.${no}.openLoadedKg`]: 0,
     [`holds.${no}.openStep`]: i, [`holds.${no}.seqPtr`]: i
   }));
   await updateDoc(doc(db, "vessels", vessel.id), upd);
   await logAction("open step", `${vessel.name} | step ${i + 1} | ` + open.map(h => `hold ${h.no}: ${h.qtyKg / 1000}`).join(", "));
+}
+
+// Puts a hold back on a chosen step (e.g. after it was moved on by mistake).
+// loadedKg: what is already in the hold for that step. Left paused; Shipping resumes it.
+export async function setHoldStep(vessel, no, step, loadedKg) {
+  const qty = vessel.sequence?.[step]?.holds?.[no];
+  if (!(qty > 0)) throw new Error(`Hold ${no} has no quantity in step ${step + 1}`);
+  if (!(loadedKg >= 0)) throw new Error("Enter the quantity already loaded in this step (0 if none)");
+  await updateDoc(doc(db, "vessels", vessel.id), {
+    [`holds.${no}.seqPtr`]: step, [`holds.${no}.openStep`]: step, [`holds.${no}.allowKg`]: qty,
+    [`holds.${no}.openLoadedKg`]: Math.round(loadedKg), [`holds.${no}.open`]: false, [`holds.${no}.paused`]: true
+  });
+  await logAction("set hold step", `${vessel.name} | hold ${no} → step ${step + 1} | ${Math.round(loadedKg) / 1000} of ${qty / 1000} MT already loaded`);
+}
+
+// A reserved hold can only be used by trucks assigned to it.
+export async function setHoldReserved(vessel, no, reserved) {
+  await updateDoc(doc(db, "vessels", vessel.id), { [`holds.${no}.reserved`]: !!reserved });
+  await logAction(reserved ? "reserve hold" : "unreserve hold", `${vessel.name} | hold ${no}`);
 }
