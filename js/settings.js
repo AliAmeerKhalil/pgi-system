@@ -13,7 +13,9 @@ export const DEFAULT_SETTINGS = {
   containerDefaultKg: 2500,
   idleMinutes: 30,
   seqToleranceKg: 25000,    // a hold counts as complete when this close to its quantity
-  location: "SULB WHARF"
+  location: "SULB WHARF",
+  etaWindowHours: 6,        // expected completion uses the loading rate of the last N hours
+  surveyMinutes: 45         // stop for the draft survey before trimming, added to the expected completion
 };
 
 export async function getSettings() {

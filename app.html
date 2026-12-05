@@ -390,6 +390,8 @@
         <div><label>Auto sign-out after idle (minutes)</label><input id="sIdle" type="number" min="5"></div>
         <div><label>Location (on reports)</label><input id="sLoc"></div>
         <div><label>Hold complete within (MT)</label><input id="sSeqTol" type="number" step="0.001" min="0"></div>
+        <div><label>Expected completion: rate of last (hours)</label><input id="sEtaH" type="number" min="1" max="48"></div>
+        <div><label>Draft survey stop before trimming (minutes)</label><input id="sSurvey" type="number" min="0"></div>
       </div>
       <button class="btn mt" id="saveSettings">Save settings</button>
       <div class="error" id="sMsg"></div>
@@ -663,6 +665,8 @@
     $("sIdle").value = settings.idleMinutes;
     $("sLoc").value = settings.location;
     $("sSeqTol").value = settings.seqToleranceKg / 1000;
+    $("sEtaH").value = settings.etaWindowHours;
+    $("sSurvey").value = settings.surveyMinutes;
     toggleSkipMode();
     renderSkips();
   }
@@ -698,7 +702,9 @@
         containerDefaultKg: num("sCont"),
         idleMinutes: num("sIdle", 5),
         location: $("sLoc").value.trim() || "SULB WHARF",
-        seqToleranceKg: Math.round(num("sSeqTol") * 1000)
+        seqToleranceKg: Math.round(num("sSeqTol") * 1000),
+        etaWindowHours: Math.min(48, Math.max(1, num("sEtaH", 1))),
+        surveyMinutes: num("sSurvey")
       });
       await renderSettings();
       msg.className = "error ok"; msg.textContent = "Settings saved.";
@@ -860,6 +866,44 @@
     setInterval(() => { drawStatus(); drawWaiting(); drawTracking(); }, 60000);   // shift label and 1h+ colours
   }
 
+  // ---- Expected completion ----
+  // Each PC notes the loaded total every few minutes in its own browser (no database reads or writes),
+  // and the rate is taken from those notes over the last N hours. Until a PC has an hour of notes,
+  // it uses the average since the vessel started.
+  function etaSample(v) {
+    const key = "pgi.rate." + v.id;
+    let list = [];
+    try { list = JSON.parse(localStorage.getItem(key) || "[]"); } catch (e) {}
+    const now = Date.now(), last = list[list.length - 1];
+    if (!last || now - last.t > 5 * 60 * 1000 || last.kg !== v.loadedKg) list.push({ t: now, kg: v.loadedKg || 0 });
+    list = list.filter(x => now - x.t < 48 * 3600 * 1000);
+    try { localStorage.setItem(key, JSON.stringify(list)); } catch (e) {}
+    return list;
+  }
+  function etaInfo(v) {
+    const st = liveSettings, now = Date.now();
+    const list = etaSample(v);
+    const from = now - (st.etaWindowHours || 6) * 3600 * 1000;
+    const win = list.filter(x => x.t >= from);
+    let rate = 0, basis = "";
+    if (win.length >= 2 && win[win.length - 1].t - win[0].t >= 3600 * 1000) {
+      rate = (win[win.length - 1].kg - win[0].kg) / ((win[win.length - 1].t - win[0].t) / 3600000);
+      basis = `last ${st.etaWindowHours}h`;
+    } else if (v.createdAt && v.loadedKg > 0) {
+      rate = v.loadedKg / ((now - v.createdAt.toMillis()) / 3600000);
+      basis = "since start";
+    }
+    let left;
+    if (v.trimPhase === "trimming") left = Object.values(v.trimPlan || {}).reduce((a, k) => a + k, 0) - (v.trimLoadedKg || 0);
+    else left = v.totalKg - (v.loadedKg || 0);
+    if (left <= 0) return { done: true };
+    if (!(rate > 0)) return { rate: 0 };
+    let ms = left / rate * 3600000;
+    // Before trimming: add the stop for the draft survey.
+    if ((v.trimPhase || "normal") === "normal" && v.trimmingKg > 0) ms += (st.surveyMinutes || 0) * 60000;
+    return { at: new Date(now + ms), rate, basis };
+  }
+
   function drawStatus() {
     if (!liveVessel || !liveSettings) return;
     const v = liveVessel, sh = currentShift(liveSettings.shifts);
@@ -872,7 +916,13 @@
       <div>Before trimming<b>${w(Math.max(0, beforeTrim))}</b></div>
       <div>Remaining<b>${w(remaining)}</b></div>
       <div>Trips<b>${v.tripCount || 0}</b></div>
-      <div>Shift<b>${esc(sh.name)} · ${sh.date}</b></div>`;
+      <div>Shift<b>${esc(sh.name)} · ${sh.date}</b></div>
+      ${(() => { const e = etaInfo(v);
+        if (e.done) return `<div>Expected completion<b>Quantity reached</b></div>`;
+        if (!e.rate) return `<div>Expected completion<b>—</b></div>`;
+        return `<div title="Rate ${e.basis}. Includes ${liveSettings.surveyMinutes} min for the draft survey before trimming. Final figures come from the draft survey.">Expected completion
+          <b>${e.at.toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</b>
+          <span style="font-size:11px">${Math.round(e.rate / 1000)} MT/h · ${e.basis}</span></div>`; })()}`;
     if (v.trimPhase === "trimming") {
       const plan = Object.values(v.trimPlan || {}).reduce((a, k) => a + k, 0), done = v.trimLoadedKg || 0;
       $("statusBar").innerHTML += `<div class="trimbox">TRIMMING<b>${wn(done)} / ${w(plan)} · left ${w(plan - done)}</b></div>`;
