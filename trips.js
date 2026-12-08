@@ -12,6 +12,7 @@ import { getFirestore, doc, getDoc, collection, query, where, onSnapshot, runTra
 export function loadingStopped(v) {
   if (!v) return false;
   if (v.trimPhase === "stopped") return true;
+  if (v.trimPhase === "continue") return false;   // Shipping chose to keep loading and do the survey later
   return (v.trimPhase || "normal") === "normal" && v.trimmingKg > 0 && (v.loadedKg || 0) >= v.totalKg - v.trimmingKg;
 }
 
@@ -227,10 +228,14 @@ export async function discharge(trip, holdNo, deviation = "", at = null) {
     const t = await tx.get(tripRef), v = await tx.get(vesselRef), truck = await tx.get(truckRef);
     if (!t.exists() || t.data().status !== "loaded") throw new Error("This truck is no longer loaded. Refresh.");
     if (t.data().held) throw new Error("This truck is on hold.");
-    const assigned = (v.data().truckHolds || {})[trip.truckNo];
-    if (assigned && assigned !== holdNo && !t.data().anyHold)
-      throw new Error(`Truck ${trip.truckNo} is assigned to Hold ${assigned}. Ask Shipping to allow another hold.`);
+    const assigned = holdsOf(v.data(), trip.truckNo);
     const holds = v.data().holds || {};
+    if (!t.data().anyHold) {
+      if (assigned.length && !assigned.includes(holdNo))
+        throw new Error(`Truck ${trip.truckNo} is assigned to Hold ${assigned.join(", ")}. Ask Shipping to allow another hold.`);
+      if (!assigned.length && holds[holdNo]?.reserved)
+        throw new Error(`Hold ${holdNo} is for assigned trucks only.`);
+    }
     if (!holds[holdNo]) throw new Error(`Hold ${holdNo} is not in the stowage plan.`);
     const vd = v.data();
     if ((vd.sequence || []).length && vd.trimPhase !== "trimming" && !holds[holdNo].open)
@@ -394,13 +399,20 @@ export async function editTrip(trip, f, reason) {
 }
 
 // ---- Truck -> hold assignment (per vessel, kept until Shipping/Admin changes it) ----
+// A truck can have several holds. Older data kept one hold as text.
+export function holdsOf(vessel, truckNo) {
+  const a = (vessel?.truckHolds || {})[truckNo];
+  return !a ? [] : Array.isArray(a) ? a : [a];
+}
+// changes = { truckNo: [hold, ...] }; an empty list means "any open hold" (not the reserved ones).
 export async function setTruckHolds(vessel, changes) {
   const { updateDoc, deleteField } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
   const upd = {}, txt = [];
-  for (const [truck, hold] of Object.entries(changes)) {
+  for (const [truck, list] of Object.entries(changes)) {
     const no = cleanTruckNo(truck);
-    upd[`truckHolds.${no}`] = hold ? hold : deleteField();
-    txt.push(`${no} → ${hold || "any hold"}`);
+    const holds = [...new Set(list || [])].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    upd[`truckHolds.${no}`] = holds.length ? holds : deleteField();
+    txt.push(`${no} → ${holds.length ? holds.join(", ") : "any hold"}`);
   }
   if (!txt.length) return;
   await updateDoc(doc(db, "vessels", vessel.id), upd);

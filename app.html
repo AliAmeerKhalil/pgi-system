@@ -322,6 +322,7 @@
         <tbody id="trimRows"></tbody></table>
       <div class="actions mt">
         <button class="btn bad" id="trimStop">Stop loading</button>
+        <button class="btn" id="trimCont">Continue loading — survey later</button>
         <button class="btn" id="trimStart">Start trimming (count from zero)</button>
         <button class="btn light" id="trimSave">Save plan changes</button>
         <button class="btn light" id="trimNormal">Back to normal loading</button>
@@ -900,7 +901,7 @@
     if (!(rate > 0)) return { rate: 0 };
     let ms = left / rate * 3600000;
     // Before trimming: add the stop for the draft survey.
-    if ((v.trimPhase || "normal") === "normal" && v.trimmingKg > 0) ms += (st.surveyMinutes || 0) * 60000;
+    if (v.trimPhase !== "trimming" && v.trimmingKg > 0) ms += (st.surveyMinutes || 0) * 60000;
     return { at: new Date(now + ms), rate, basis };
   }
 
@@ -930,6 +931,7 @@
     const b = $("trimBanner");
     b.className = "banner";
     if (loadingStopped(v)) { b.className = "banner bad"; b.textContent = "LOADING STOPPED — draft survey. Wait for Shipping to enter the trimming plan."; }
+    else if (v.trimPhase === "continue") b.textContent = "Trimming point passed — Shipping postponed the draft survey. Loading continues until Shipping stops it.";
     else if (v.trimPhase === "trimming") {
       const left = Object.values(v.trimPlan || {}).reduce((a, k) => a + k, 0) - (v.trimLoadedKg || 0);
       b.textContent = left <= 0 ? "Trimming plan complete. Check with Shipping before loading anything else."
@@ -1271,7 +1273,7 @@
     if (!vessel) return;
     const phase = vessel.trimPhase || "normal", stopped = loadingStopped(vessel);
     const tag = $("trimPhaseTag");
-    tag.textContent = stopped ? "Loading stopped" : phase === "trimming" ? "Trimming" : "Normal loading";
+    tag.textContent = stopped ? "Loading stopped" : phase === "trimming" ? "Trimming" : phase === "continue" ? "Survey postponed" : "Normal loading";
     tag.className = "st " + (stopped ? "late" : phase === "trimming" ? "held" : "loaded");
     $("trimHint").textContent = phase === "trimming"
       ? "Loading follows the captain's plan below. Change it after another draft survey, or start again from zero."
@@ -1285,6 +1287,9 @@
         <td>${phase === "trimming" ? mt(done) : "—"}</td><td>${phase === "trimming" && plan ? mt(plan - done) : "—"}</td></tr>`;
     }).join("") : `<tr><td colspan="4" class="muted">Add the holds in the stowage plan first.</td></tr>`;
     $("trimStop").style.display = stopped ? "none" : "";
+    // Offered once the trimming point is reached (or loading was stopped), until trimming starts.
+    const atPoint = (vessel.loadedKg || 0) >= vessel.totalKg - vessel.trimmingKg;
+    $("trimCont").style.display = phase !== "trimming" && phase !== "continue" && (stopped || atPoint) ? "" : "none";
     $("trimSave").style.display = phase === "trimming" ? "" : "none";
     $("trimNormal").style.display = phase === "normal" && !stopped ? "none" : "";
   }
@@ -1306,6 +1311,8 @@
   $("trimStart").onclick = () => trimAct(() => saveTrimPlan(vessel, trimPlanInput(), true),
     "Start trimming with this plan? Trimming counts start from zero and loading restarts.");
   $("trimSave").onclick = () => trimAct(() => saveTrimPlan(vessel, trimPlanInput(), false), "Save the changes to the trimming plan? Counts are kept.");
+  $("trimCont").onclick = () => trimAct(() => setTrimPhase(vessel, "continue"),
+    "Continue loading past the trimming point and do the draft survey later?\n\nThe weighbridge can do PGI again. When you are ready for the survey, press Stop loading.");
   $("trimNormal").onclick = () => trimAct(() => setTrimPhase(vessel, "normal"),
     "Go back to normal loading? Use this only if the stop was a mistake. Loading will stop again if the trimming quantity is reached.");
 
