@@ -165,7 +165,7 @@ export async function closeVessel(vessel, clearTrucks) {
 // ---- Trimming: stop for the draft survey, then load to the captain's plan ----
 export async function setTrimPhase(vessel, phase) {
   await updateDoc(doc(db, "vessels", vessel.id), { trimPhase: phase });
-  await logAction(phase === "stopped" ? "stop loading" : "resume normal loading", vessel.name);
+  await logAction(phase === "stopped" ? "stop loading" : phase === "continue" ? "continue loading (draft survey postponed)" : "resume normal loading", vessel.name);
 }
 
 // plan = { holdNo: MT }. fromZero starts a new trimming round (after a draft survey).

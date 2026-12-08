@@ -12,6 +12,7 @@ import { getFirestore, doc, getDoc, collection, query, where, onSnapshot, runTra
 export function loadingStopped(v) {
   if (!v) return false;
   if (v.trimPhase === "stopped") return true;
+  if (v.trimPhase === "continue") return false;   // Shipping chose to keep loading and do the survey later
   return (v.trimPhase || "normal") === "normal" && v.trimmingKg > 0 && (v.loadedKg || 0) >= v.totalKg - v.trimmingKg;
 }
 
