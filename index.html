@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PGI System — Sign in</title>
-<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="center">
@@ -21,8 +21,8 @@
   </form>
 </div>
 <script type="module">
-  import { login } from "./js/session.js";
-  import { APP_VERSION } from "./js/version.js";
+  import { login } from "./session.js";
+  import { APP_VERSION } from "./version.js";
   document.getElementById("ver").textContent = APP_VERSION;
   const form = document.getElementById("loginForm");
   const err = document.getElementById("err");

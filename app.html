@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PGI System</title>
-<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
@@ -455,22 +455,22 @@
 </main>
 
 <script type="module">
-  import { auth } from "./js/firebase.js";
-  import { APP_VERSION } from "./js/version.js";
+  import { auth } from "./firebase.js";
+  import { APP_VERSION } from "./version.js";
   document.getElementById("ver").textContent = APP_VERSION;
-  import { requireLogin, logout, logAction } from "./js/session.js";
-  import { createUser, listUsers, setActive, changeRole, issueNewPassword, isOnline } from "./js/users.js";
+  import { requireLogin, logout, logAction } from "./session.js";
+  import { createUser, listUsers, setActive, changeRole, issueNewPassword, isOnline } from "./users.js";
   import { getSettings, saveSettings, shiftEnd, getCurrentVessel, createVessel, updateVessel,
            listSkips, saveSkip, deleteSkip, skipIsOverdue, saveHolds, closeVessel, setTrimPhase, saveTrimPlan,
            stepLocked, saveSequence, nextStepFor, openHold, closeHold, setAllowance,
-           stepOpenPlan, openStep, resumeHold, setHoldStep, setHoldReserved } from "./js/settings.js";
+           stepOpenPlan, openStep, resumeHold, setHoldStep, setHoldReserved } from "./settings.js";
   import { getDelayTypes, addDelayType, removeDelayType, addDelay, startDelay, endDelay, editDelay, deleteDelay, listDelays, fmtMin }
-    from "./js/delays.js";
+    from "./delays.js";
   import { lastLoadReads, listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
-    from "./js/reports.js";
+    from "./reports.js";
   import { manualTrip, editTrip, STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
            checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped, setTruckHolds, allowAnyHold, askOtherHold, holdsOf,
-           previewBackfill, applyBackfill } from "./js/trips.js";
+           previewBackfill, applyBackfill } from "./trips.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
@@ -2071,7 +2071,7 @@
     const sum = rows.reduce((a, r) => ({ count: a.count + r.c.count, kg: a.kg + r.c.kg, totCount: a.totCount + r.c.totCount, totKg: a.totKg + r.c.totKg }),
                             { count: 0, kg: 0, totCount: 0, totKg: 0 });
     const target = reportTarget();
-    const logo = new URL("img/logo.jpg", location.href).href;
+    const logo = new URL("logo.jpg", location.href).href;
     const [y, m, d] = date.split("-");
     const css = `
       ${sc} { font-family: Arial, sans-serif; font-size: 12px; color: #000; background: #fff; }
@@ -2137,7 +2137,7 @@
     return pdfLib;
   }
   async function logoDataUrl() {
-    const blob = await (await fetch("img/logo.jpg")).blob();
+    const blob = await (await fetch("logo.jpg")).blob();
     return await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
   }
   async function saveShiftPdf() {
@@ -2373,7 +2373,7 @@
   }
   async function checkUpdate() {
     try {
-      const r = await fetch("js/version.js?t=" + Date.now(), { cache: "no-store" });
+      const r = await fetch("version.js?t=" + Date.now(), { cache: "no-store" });
       const m = (await r.text()).match(/APP_VERSION\s*=\s*"([^"]+)"/);
       if (m && m[1] !== APP_VERSION) updPending = m[1];
     } catch (e) { /* offline: try again next time */ }
