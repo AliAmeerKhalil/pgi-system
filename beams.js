@@ -1,0 +1,147 @@
+// Beams vessels (control sheet). Lines are keyed by Special Stock Number and kept on the vessel
+// document (field "bm"), so they stay tied to this vessel only.
+import { db } from "./firebase.js";
+import { logAction } from "./session.js";
+import { doc, updateDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+let xlsxLib = null;
+function loadXlsx() {
+  if (window.XLSX) return Promise.resolve();
+  if (!xlsxLib) xlsxLib = new Promise((ok, bad) => {
+    const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js";
+    s.onload = ok;
+    s.onerror = () => { xlsxLib = null; bad(new Error("Couldn't load the Excel reader. Check the internet connection.")); };
+    document.head.appendChild(s);
+  });
+  return xlsxLib;
+}
+
+// Reads every sheet of an Excel file into arrays of rows.
+async function readBook(file) {
+  await loadXlsx();
+  const wb = window.XLSX.read(await file.arrayBuffer(), { type: "array" });
+  const out = {};
+  for (const name of wb.SheetNames)
+    out[name] = window.XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: "", raw: true });
+  return out;
+}
+
+const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9%]/g, "");
+const txt = (v) => String(v ?? "").trim();
+const num = (v) => { const n = Number(String(v ?? "").toString().replace(/,/g, "").trim()); return isFinite(n) ? n : 0; };
+const ssnOf = (v) => txt(v).replace(/\.0+$/, "");
+
+// Finds the header row (the one holding "Special Stock Number") and maps column names to positions.
+function table(rows) {
+  const hi = rows.findIndex(r => r.some(c => norm(c) === "specialstocknumber" || norm(c) === "specstockno"));
+  if (hi < 0) return null;
+  const head = rows[hi].map(norm);
+  const col = (...names) => { for (const n of names) { const i = head.indexOf(norm(n)); if (i >= 0) return i; } return -1; };
+  return { rows: rows.slice(hi + 1), col };
+}
+
+function pickTable(book) {
+  for (const [name, rows] of Object.entries(book)) { const t = table(rows); if (t) return { name, ...t }; }
+  throw new Error('No sheet with a "Special Stock Number" column was found in this file.');
+}
+
+// ---- Loading sequence file: decides which lines belong to the vessel and their hold ----
+export async function parseSequence(file) {
+  const book = await readBook(file);
+  const t = pickTable(book);
+  const c = {
+    ssn: t.col("Special Stock Number"), so: t.col("Sales document"), item: t.col("Sales Document Item"),
+    desc: t.col("Description"), len: t.col("Length"), size: t.col("Size"), kgm: t.col("KgPerMeter"),
+    soQty: t.col("Sales Order Qty"), soB: t.col("SO - Number of Bundles"), soP: t.col("SO - Number of Pieces"),
+    bpb: t.col("Bars Per Bundle"), color: t.col("Color Code", "Color Coding"), hold: t.col("Hold Number")
+  };
+  if (c.hold < 0) throw new Error('The sequence file has no "Hold Number" column.');
+  // Optional sheet "Customer Color": Sales order | Customer | Color (no header).
+  const custSheet = Object.entries(book).find(([n]) => norm(n) === "customercolor");
+  const cust = {};
+  if (custSheet) for (const r of custSheet[1]) if (txt(r[0])) cust[txt(r[0])] = { customer: txt(r[1]), color: txt(r[2]) };
+  const lines = {}; const dup = [];
+  for (const r of t.rows) {
+    const ssn = ssnOf(r[c.ssn]);
+    if (!/^\d{6,}$/.test(ssn)) continue;
+    if (lines[ssn]) { dup.push(ssn); continue; }
+    const so = txt(r[c.so]) || ssn.slice(0, 10);
+    const color = txt(r[c.color]) || cust[so]?.color || "";
+    lines[ssn] = {
+      so, item: txt(r[c.item]) || String(Number(ssn.slice(10)) || ""), desc: txt(r[c.desc]),
+      len: num(r[c.len]), size: txt(r[c.size]), kgm: num(r[c.kgm]),
+      soKg: Math.round(num(r[c.soQty]) * 1000), soB: num(r[c.soB]), soP: num(r[c.soP]), bpb: num(r[c.bpb]),
+      color: /^(\.|no ?color|)$/i.test(color) ? "" : color.toUpperCase(),
+      customer: cust[so]?.customer || "", hold: txt(r[c.hold]).toUpperCase()
+    };
+  }
+  if (!Object.keys(lines).length) throw new Error("No lines were found in the sequence file.");
+  return { lines, dup, sheet: t.name };
+}
+
+// Saving a new sequence keeps the SAP figures of lines that are still there.
+export async function saveSequenceFile(vessel, parsed, fileName) {
+  const old = vessel.bm?.lines || {};
+  const lines = {};
+  for (const [ssn, l] of Object.entries(parsed.lines)) lines[ssn] = { ...l, sap: old[ssn]?.sap || null };
+  await updateDoc(doc(db, "vessels", vessel.id), {
+    "bm.lines": lines, "bm.seqFile": fileName, "bm.seqAt": serverTimestamp()
+  });
+  await logAction("beams: upload loading sequence", `${vessel.name} | ${fileName} | ${Object.keys(lines).length} lines`);
+}
+
+// ---- Packing list (US_CUSTOMER_ORDER from SAP): refreshes only the SAP columns ----
+export async function parsePacking(file, vessel) {
+  const t = pickTable(await readBook(file));
+  const c = {
+    ssn: t.col("Special Stock Number"), soQty: t.col("Sales Order Qty"), soB: t.col("SO - Number of Bundles"),
+    soP: t.col("SO - Number of Pieces"), stockKg: t.col("Stock (MT)"), dispKg: t.col("Dispatched Qty"),
+    dispB: t.col("Dispatched Bundles"), dispP: t.col("Dispatched Pieces"), stockB: t.col("Stock Bundles"),
+    stockP: t.col("Stock (Pieces)"), schKg: t.col("Scheduled Qty (MT)"), schB: t.col("Scheduled Bundles"),
+    schP: t.col("Scheduled Pieces"), loc: t.col("Location"), customer: t.col("Customer Name"), color: t.col("Color Code"),
+    tol: t.col("LC Overdeliv. Tolerance")
+  };
+  for (const k of ["ssn", "dispP", "stockP", "schKg"]) if (c[k] < 0) throw new Error(`The packing list is missing the column for ${k}.`);
+  const mine = vessel.bm?.lines || {};
+  const sap = {}; const newInSo = [];
+  const sos = new Set(Object.values(mine).map(l => l.so));
+  for (const r of t.rows) {
+    const ssn = ssnOf(r[c.ssn]);
+    if (!/^\d{6,}$/.test(ssn)) continue;
+    if (!mine[ssn]) { if (sos.has(ssn.slice(0, 10))) newInSo.push(ssn); continue; }
+    const g = (i, f = num) => (i >= 0 ? f(r[i]) : null);
+    sap[ssn] = {
+      soKg: Math.round(g(c.soQty) * 1000), soB: g(c.soB), soP: g(c.soP),
+      dispKg: Math.round(g(c.dispKg) * 1000), dispB: g(c.dispB), dispP: g(c.dispP),
+      stockKg: Math.round(g(c.stockKg) * 1000), stockB: g(c.stockB), stockP: g(c.stockP),
+      schKg: Math.round(g(c.schKg) * 1000), schB: g(c.schB), schP: g(c.schP),
+      loc: g(c.loc, txt) || "", customer: g(c.customer, txt) || "", color: g(c.color, txt) || ""
+    };
+  }
+  const missing = Object.keys(mine).filter(s => !sap[s]);
+  return { sap, newInSo, missing };
+}
+
+export async function savePacking(vessel, parsed, fileName) {
+  const upd = { "bm.sapFile": fileName, "bm.sapAt": serverTimestamp() };
+  for (const [ssn, s] of Object.entries(parsed.sap)) {
+    upd[`bm.lines.${ssn}.sap`] = s;
+    const l = vessel.bm.lines[ssn];
+    if (!l.customer && s.customer) upd[`bm.lines.${ssn}.customer`] = s.customer;
+  }
+  await updateDoc(doc(db, "vessels", vessel.id), upd);
+  await logAction("beams: upload packing list", `${vessel.name} | ${fileName} | ${Object.keys(parsed.sap).length} lines updated`);
+}
+
+// ---- Line status from the last SAP upload ----
+export function lineStatus(l) {
+  const s = l.sap;
+  if (!s) return { key: "nosap", label: "No SAP data" };
+  const soP = s.soP ?? l.soP, done = s.dispP >= soP && soP > 0;
+  if (done && s.stockP === 0) return { key: "done", label: "Completed" };
+  if (!done && s.stockP === 0) return { key: "a1", label: "Stock finished – line open", alert: true };
+  if (done && s.stockP > 0) return { key: "a3", label: "Complete – stock left", alert: true };
+  if (s.stockP > 0 && !s.schKg) return { key: "a2", label: "Stock without DN", alert: true };
+  return { key: "open", label: "Ongoing" };
+}

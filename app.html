@@ -287,9 +287,26 @@
 
   <!-- Beams vessel (control sheet) -->
   <section class="section" id="sec-beams">
-    <div class="card">
-      <h2 id="bmTitle">Beams</h2>
-      <p class="muted" id="bmHint">Control sheet screens are being added step by step.</p>
+    <div class="card statusbar" id="bmBar"></div>
+    <div class="card mt" id="bmUpload">
+      <h2>Files</h2>
+      <p class="muted">1) Loading sequence: decides the vessel's lines and holds. 2) Packing list (US_CUSTOMER_ORDER): refreshes the SAP figures only. Upload it again whenever SAP changes.</p>
+      <div class="grid">
+        <div><label>Loading sequence (.xlsx)</label><input type="file" id="bmSeqFile" accept=".xlsx,.xlsm,.xls"></div>
+        <div><button class="btn" id="bmSeqBtn">Upload sequence</button></div>
+        <div><label>Packing list (.xlsx)</label><input type="file" id="bmSapFile" accept=".xlsx,.xlsm,.xls"></div>
+        <div><button class="btn" id="bmSapBtn">Upload packing list</button></div>
+      </div>
+      <div class="hint" id="bmFiles"></div>
+      <div class="error" id="bmMsg"></div>
+    </div>
+    <div class="card mt">
+      <div class="grid">
+        <div><label>Hold</label><select id="bmHold"></select></div>
+        <div><label>Search</label><input id="bmSearch" placeholder="SSN, SO, size, customer..."></div>
+        <div><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="bmAlerts" style="width:auto"> Alerts only</label></div>
+      </div>
+      <div id="bmTable" class="mt"></div>
     </div>
   </section>
 
@@ -480,6 +497,7 @@
   import { manualTrip, editTrip, STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
            checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped, setTruckHolds, allowAnyHold, askOtherHold, holdsOf,
            previewBackfill, applyBackfill } from "./trips.js";
+  import { parseSequence, saveSequenceFile, parsePacking, savePacking, lineStatus } from "./beams.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
@@ -518,6 +536,7 @@
     if (k === "home") renderHome();
     if (k === "rep") openReports();
     if (k === "delay") renderDelays();
+    if (k === "beams") renderBeams();
     const live = !isBeams && (k === "weigh" || k === "track" || k === "dis" || k === "seq" || k === "manual");
     $("lateBox").style.display = me.role === "admin" && (k === "weigh" || k === "dis") ? "" : "none";
     if (k === "seq") seqDraft = null;
@@ -667,6 +686,78 @@
       msg.className = "error ok"; msg.textContent = "Saved.";
     } catch (ex) { msg.textContent = ex.message; }
   });
+
+  // ---- Beams: control sheet ----
+  let bmVessel = null;
+  const fmtT = (ts) => ts?.toDate ? ts.toDate().toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
+  const COLORS = { BLUE: "#2f6fd1", YELLOW: "#f2c400", RED: "#d64545", GREEN: "#2e9d5b", PINK: "#e77fb3", WHITE: "#ffffff", ORANGE: "#f28c28", BLACK: "#222", PURPLE: "#7b4fc9", BROWN: "#8a5a2b", GREY: "#9aa3ad", GRAY: "#9aa3ad" };
+  const colorChip = (c) => c ? `<span class="tag" style="background:${COLORS[c] || "#e8edf4"};color:${["YELLOW", "WHITE", "PINK"].includes(c) || !COLORS[c] ? "#222" : "#fff"};border:1px solid #ccd">${esc(c)}</span>` : `<span class="tag">No color</span>`;
+  async function renderBeams() {
+    bmVessel = await getCurrentVessel();
+    if (!bmVessel || bmVessel.cargoType !== "beams") { $("bmTable").innerHTML = `<p class="muted">No active Beams vessel.</p>`; return; }
+    $("bmUpload").style.display = ["admin", "shipping"].includes(me.role) ? "" : "none";
+    const bm = bmVessel.bm || {};
+    $("bmFiles").textContent = `Sequence: ${bm.seqFile || "not uploaded"} (${fmtT(bm.seqAt)}) · Packing list: ${bm.sapFile || "not uploaded"} (${fmtT(bm.sapAt)})`;
+    const holds = [...new Set(Object.values(bm.lines || {}).map(l => l.hold))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const cur = $("bmHold").value;
+    $("bmHold").innerHTML = `<option value="">All holds</option>` + holds.map(h => `<option ${h === cur ? "selected" : ""}>${esc(h)}</option>`).join("");
+    drawBeams();
+  }
+  function drawBeams() {
+    const lines = Object.entries(bmVessel?.bm?.lines || {}).map(([ssn, l]) => ({ ssn, ...l, st: lineStatus(l) }));
+    const n = lines.length, done = lines.filter(l => l.st.key === "done").length, al = lines.filter(l => l.st.alert).length;
+    const sum = (f) => lines.reduce((a, l) => a + (f(l) || 0), 0);
+    $("bmBar").innerHTML = `<div>Vessel<b>${esc(bmVessel.name)}</b></div><div>Lines<b>${n}</b></div><div>Completed<b>${done}</b></div>
+      <div>Alerts<b style="color:${al ? "var(--bad)" : ""}">${al}</b></div>
+      <div>Pieces (SAP)<b>${sum(l => l.sap?.dispP)} / ${sum(l => l.sap?.soP ?? l.soP)}</b></div>
+      <div>MT (SAP)<b>${(sum(l => l.sap?.dispKg) / 1000).toFixed(3)} / ${(sum(l => l.sap?.soKg ?? l.soKg) / 1000).toFixed(3)}</b></div>
+      <div>Last SAP update<b>${fmtT(bmVessel.bm?.sapAt)}</b></div>`;
+    const h = $("bmHold").value, q = $("bmSearch").value.trim().toLowerCase(), onlyAl = $("bmAlerts").checked;
+    const rows = lines.filter(l => (!h || l.hold === h) && (!onlyAl || l.st.alert)
+      && (!q || [l.ssn, l.so, l.desc, l.size, l.customer, l.color, l.sap?.loc].join(" ").toLowerCase().includes(q)))
+      .sort((a, b) => a.hold.localeCompare(b.hold, undefined, { numeric: true }) || a.ssn.localeCompare(b.ssn));
+    if (!n) { $("bmTable").innerHTML = `<p class="muted">Upload the loading sequence to start.</p>`; return; }
+    const stCls = { done: "loaded", nosap: "", open: "truck_in" };
+    $("bmTable").innerHTML = `<div style="overflow-x:auto"><table><thead><tr><th>Hold</th><th>Special Stock No.</th><th>Description</th><th>Color</th><th>Customer</th>
+      <th>SO bndl / pcs</th><th>Disp. bndl / pcs</th><th>Stock bndl / pcs</th><th>Sch. MT</th><th>Location</th><th>Status</th></tr></thead><tbody>
+      ${rows.map(l => { const s = l.sap || {}; return `<tr>
+        <td>${esc(l.hold)}</td><td>${esc(l.ssn)}</td><td>${esc(l.desc)}</td><td>${colorChip(l.color)}</td><td>${esc(l.customer)}</td>
+        <td>${s.soB ?? l.soB} / ${s.soP ?? l.soP}</td><td>${s.dispB ?? "—"} / ${s.dispP ?? "—"}</td><td>${s.stockB ?? "—"} / ${s.stockP ?? "—"}</td>
+        <td>${s.schKg != null ? (s.schKg / 1000).toFixed(3) : "—"}</td><td>${esc(s.loc || "")}</td>
+        <td><span class="st ${l.st.alert ? "late" : stCls[l.st.key] || ""}">${esc(l.st.label)}</span></td></tr>`; }).join("")}
+      </tbody></table></div><div class="hint">${rows.length} of ${n} lines shown</div>`;
+  }
+  ["bmHold", "bmAlerts"].forEach(id => $(id).onchange = drawBeams);
+  $("bmSearch").oninput = drawBeams;
+  async function bmUpload(kind) {
+    const msg = $("bmMsg"); msg.className = "error"; msg.textContent = "";
+    const f = $(kind === "seq" ? "bmSeqFile" : "bmSapFile").files[0];
+    if (!f) { msg.textContent = "Choose the file first."; return; }
+    try {
+      bmVessel = await getCurrentVessel();
+      if (kind === "seq") {
+        const p = await parseSequence(f);
+        const n = Object.keys(p.lines).length, had = Object.keys(bmVessel.bm?.lines || {}).length;
+        const holds = {}; Object.values(p.lines).forEach(l => holds[l.hold] = (holds[l.hold] || 0) + 1);
+        if (await choose("Upload loading sequence", `${f.name}\n${n} lines: ${Object.entries(holds).map(([k, v]) => `${k}: ${v}`).join(", ")}`
+          + (p.dup.length ? `\n${p.dup.length} repeated lines ignored.` : "")
+          + (had ? `\n\nThis replaces the current ${had} lines (SAP figures are kept).` : ""), [["ok", "Save"], ["no", "Cancel"]]) !== "ok") return;
+        await saveSequenceFile(bmVessel, p, f.name);
+      } else {
+        if (!Object.keys(bmVessel.bm?.lines || {}).length) throw new Error("Upload the loading sequence first.");
+        const p = await parsePacking(f, bmVessel);
+        if (await choose("Upload packing list", `${f.name}\n${Object.keys(p.sap).length} lines will be updated.`
+          + (p.missing.length ? `\n${p.missing.length} vessel lines are not in this file (left as they are).` : "")
+          + (p.newInSo.length ? `\n${p.newInSo.length} lines in the same sales orders are not in the sequence (ignored).` : ""), [["ok", "Save"], ["no", "Cancel"]]) !== "ok") return;
+        await savePacking(bmVessel, p, f.name);
+      }
+      $(kind === "seq" ? "bmSeqFile" : "bmSapFile").value = "";
+      await renderBeams();
+      msg.className = "error ok"; msg.textContent = "Saved.";
+    } catch (ex) { msg.textContent = ex.message; }
+  }
+  $("bmSeqBtn").onclick = () => bmUpload("seq");
+  $("bmSapBtn").onclick = () => bmUpload("sap");
 
   // ---- Settings (admin) ----
   let settings = null;
