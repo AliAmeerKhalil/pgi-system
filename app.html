@@ -269,7 +269,7 @@
     <div class="error" id="eMsg"></div>
   </dialog>
 
-  <dialog id="choice"><form method="dialog"><h3 id="chTitle"></h3><p class="muted" id="chText"></p>
+  <dialog id="choice"><form method="dialog"><h3 id="chTitle"></h3><p class="muted" id="chText" style="white-space:pre-line"></p>
     <div class="actions mt" id="chBtns"></div></form></dialog>
 
   <!-- Shared form dialog -->
@@ -285,18 +285,27 @@
     </form>
   </dialog>
 
+  <!-- Beams vessel (control sheet) -->
+  <section class="section" id="sec-beams">
+    <div class="card">
+      <h2 id="bmTitle">Beams</h2>
+      <p class="muted" id="bmHint">Control sheet screens are being added step by step.</p>
+    </div>
+  </section>
+
   <!-- Shipping + Admin: vessel -->
   <section class="section" id="sec-vessel">
     <div class="card">
       <h2 id="vTitle">Vessel</h2>
       <p class="muted" id="vHint"></p>
       <form class="grid" id="vForm">
+        <div><label>Cargo type</label><select id="vType"><option value="bulk">Bulk (weighbridge)</option><option value="beams">Beams (control sheet)</option></select></div>
         <div><label>Vessel name</label><input id="vName"></div>
         <div><label>Cargo name</label><input id="vCargo"></div>
-        <div><label>Total quantity (MT)</label><input id="vTotal" type="number" step="0.001" min="0"></div>
-        <div><label>Trimming quantity (MT)</label><input id="vTrim" type="number" step="0.001" min="0"></div>
-        <div><label>Max net per skip (MT)</label><input id="vMaxSkip" type="number" step="0.001" min="0"></div>
-        <div><label>Max net per container (MT)</label><input id="vMaxCont" type="number" step="0.001" min="0"></div>
+        <div class="bulkOnly"><label>Total quantity (MT)</label><input id="vTotal" type="number" step="0.001" min="0"></div>
+        <div class="bulkOnly"><label>Trimming quantity (MT)</label><input id="vTrim" type="number" step="0.001" min="0"></div>
+        <div class="bulkOnly"><label>Max net per skip (MT)</label><input id="vMaxSkip" type="number" step="0.001" min="0"></div>
+        <div class="bulkOnly"><label>Max net per container (MT)</label><input id="vMaxCont" type="number" step="0.001" min="0"></div>
         <div><button class="btn" id="vBtn">Save</button></div>
       </form>
       <div class="error" id="vMsg"></div>
@@ -483,13 +492,20 @@
   $("homeRole").textContent = ROLE_LABEL[me.role];
   $("logoutBtn").onclick = () => logout();
 
-  // Menu depends on level.
+  // Menu depends on level and on the current vessel's cargo type.
+  const startVessel = await getCurrentVessel();
+  const isBeams = startVessel?.cargoType === "beams";
   const tabs = [["home", "Home"]];
-  if (["admin", "weighbridge"].includes(me.role)) tabs.push(["weigh", "Weighbridge"]);
-  if (me.role === "admin") tabs.push(["manual", "Manual entry"]);
-  if (["admin", "shipping", "stevedore"].includes(me.role)) tabs.push(["dis", "Discharge"]);
-  tabs.push(["track", "Tracking"], ["rep", "Reports"]);
-  if (["admin", "shipping"].includes(me.role)) tabs.push(["seq", "Sequence"], ["delay", "Delays"], ["vessel", "Vessel"]);
+  if (isBeams) {
+    if (me.role !== "visitor") tabs.push(["beams", "Control sheet"]);
+    if (["admin", "shipping"].includes(me.role)) tabs.push(["delay", "Delays"], ["vessel", "Vessel"]);
+  } else {
+    if (["admin", "weighbridge"].includes(me.role)) tabs.push(["weigh", "Weighbridge"]);
+    if (me.role === "admin") tabs.push(["manual", "Manual entry"]);
+    if (["admin", "shipping", "stevedore"].includes(me.role)) tabs.push(["dis", "Discharge"]);
+    tabs.push(["track", "Tracking"], ["rep", "Reports"]);
+    if (["admin", "shipping"].includes(me.role)) tabs.push(["seq", "Sequence"], ["delay", "Delays"], ["vessel", "Vessel"]);
+  }
   if (me.role === "admin") tabs.push(["settings", "Settings"], ["users", "Users"]);
   tabs.push(["account", "My account"]);
   $("nav").innerHTML = tabs.map(([k, t]) => `<button data-k="${k}">${t}</button>`).join("");
@@ -502,7 +518,7 @@
     if (k === "home") renderHome();
     if (k === "rep") openReports();
     if (k === "delay") renderDelays();
-    const live = k === "weigh" || k === "track" || k === "dis" || k === "seq" || k === "manual";
+    const live = !isBeams && (k === "weigh" || k === "track" || k === "dis" || k === "seq" || k === "manual");
     $("lateBox").style.display = me.role === "admin" && (k === "weigh" || k === "dis") ? "" : "none";
     if (k === "seq") seqDraft = null;
     $("statusBar").style.display = live && liveVessel ? "" : "none";
@@ -601,7 +617,8 @@
   async function renderHome() {
     const v = await getCurrentVessel();
     $("homeVessel").innerHTML = v
-      ? `Current vessel: <b>${esc(v.name)}</b> — ${esc(v.cargo)} — total ${mt(v.totalKg)} MT`
+      ? (v.cargoType === "beams" ? `Current vessel: <b>${esc(v.name)}</b> — ${esc(v.cargo)} — Beams (control sheet)`
+        : `Current vessel: <b>${esc(v.name)}</b> — ${esc(v.cargo)} — total ${mt(v.totalKg)} MT`)
       : `<span class="muted">No active vessel yet.</span>`;
   }
 
@@ -612,6 +629,9 @@
     $("vMsg").textContent = "";
     $("vTitle").textContent = vessel ? `Current vessel: ${vessel.name}` : "New vessel";
     $("vHint").textContent = vessel ? "Every change is recorded with your name." : "No active vessel. Enter the details to start one.";
+    $("vType").value = vessel?.cargoType || "bulk";
+    $("vType").disabled = !!vessel;
+    toggleVType();
     $("vName").value = vessel?.name || "";
     $("vCargo").value = vessel?.cargo || "";
     $("vTotal").value = vessel ? vessel.totalKg / 1000 : "";
@@ -619,23 +639,30 @@
     $("vMaxSkip").value = vessel ? vessel.maxSkipKg / 1000 : "";
     $("vMaxCont").value = vessel ? vessel.maxContainerKg / 1000 : "";
     $("vBtn").textContent = vessel ? "Save changes" : "Start vessel";
-    $("stowCard").style.display = vessel ? "" : "none";
+    const beamsV = vessel?.cargoType === "beams";
+    $("stowCard").style.display = vessel && !beamsV ? "" : "none";
     $("closeCard").style.display = vessel && me.role === "admin" ? "" : "none";
-    $("dnCard").style.display = vessel && me.role === "admin" ? "" : "none";
+    $("dnCard").style.display = vessel && !beamsV && me.role === "admin" ? "" : "none";
+    if (beamsV) { $("trimCard") && ($("trimCard").style.display = "none"); return; }
     drawTrimCard();
     stowRows = vessel ? Object.entries(vessel.holds || {})
       .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
       .map(([no, h]) => ({ no, targetMt: h.targetKg / 1000, loadedKg: h.loadedKg || 0 })) : [];
     drawStow();
   }
+  function toggleVType() {
+    const beams = $("vType").value === "beams";
+    document.querySelectorAll("#vForm .bulkOnly").forEach(el => el.style.display = beams ? "none" : "");
+  }
+  $("vType").onchange = toggleVType;
   $("vForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const msg = $("vMsg"); msg.className = "error"; msg.textContent = "";
-    const data = { name: $("vName").value, cargo: $("vCargo").value, totalMt: $("vTotal").value,
+    const data = { cargoType: $("vType").value, name: $("vName").value, cargo: $("vCargo").value, totalMt: $("vTotal").value,
                    trimmingMt: $("vTrim").value, maxSkipMt: $("vMaxSkip").value, maxContainerMt: $("vMaxCont").value };
     try {
       if (vessel) { if (!confirm("Save changes to the vessel?")) return; await updateVessel(vessel, data); }
-      else await createVessel(data);
+      else { await createVessel(data); location.reload(); return; }
       await renderVessel();
       msg.className = "error ok"; msg.textContent = "Saved.";
     } catch (ex) { msg.textContent = ex.message; }
@@ -842,6 +869,10 @@
     });
   }
 
+  // Yes/No question in the page's own dialog. The browser's confirm() can be switched off by the user
+  // ("prevent this page from creating more dialogs"), which made buttons silently do nothing.
+  const okBox = async (text) => (await choose("Please confirm", text, [["ok", "OK"], ["cancel", "Cancel"]])) === "ok";
+
   // ---- Live data: current vessel + open trips ----
   let liveVessel = null, openTrips = [], liveStarted = false, liveSettings = null, liveSkips = [];
   const maxFor = (type) => type === "container"
@@ -1004,7 +1035,7 @@
       if (lookedUp?.no !== no) lookedUp = await getTruck(no);
       const limit = liveSettings.tareDiffKg;
       if (lookedUp && limit > 0 && Math.abs(empty - lookedUp.emptyKg) > limit &&
-          !confirm(`Empty weight changed by ${w(Math.abs(empty - lookedUp.emptyKg))} from the last weight (${w(lookedUp.emptyKg)}). Is it correct?`)) return;
+          !await okBox(`Empty weight changed by ${w(Math.abs(empty - lookedUp.emptyKg))} from the last weight (${w(lookedUp.emptyKg)}). Is it correct?`)) return;
       $("inBtn").disabled = true;
       await truckIn({ truckNo: no, emptyKg: empty, tareDay: operationalDay(liveSettings.shifts) }, liveVessel);
       msg.className = "error ok"; msg.textContent = `${no} registered — Truck In.`;
@@ -1128,7 +1159,7 @@
       const net = gross - t.emptyKg - c.kg;
       if (net <= 0) throw new Error("Net weight is zero or less. Check the gross weight.");
       let override = null;
-      if (c.late && !confirm(`Skip ${c.skip.no} is due for re-weighing. Continue anyway?`)) return;
+      if (c.late && !await okBox(`Skip ${c.skip.no} is due for re-weighing. Continue anyway?`)) return;
       const max = maxFor(type);
       if (net > max) {
         const r = await ask("Over the max load",
@@ -1141,16 +1172,16 @@
       }
       const v = liveVessel, after = v.loadedKg + net;
       if (after > v.totalKg &&
-          !confirm(`This truck takes the vessel ${w(after - v.totalKg)} over the total quantity. Continue?`)) return;
+          !await okBox(`This truck takes the vessel ${w(after - v.totalKg)} over the total quantity. Continue?`)) return;
       if ((v.trimPhase || "normal") === "normal" && after > v.totalKg - v.trimmingKg &&
-          !confirm("This truck reaches the trimming quantity. Loading will stop after it for the draft survey. Continue?")) return;
+          !await okBox("This truck reaches the trimming quantity. Loading will stop after it for the draft survey. Continue?")) return;
       if (v.trimPhase === "trimming") {
         const left = Object.values(v.trimPlan || {}).reduce((a, k) => a + k, 0) - (v.trimLoadedKg || 0);
-        if (net > left && !confirm(`This truck is ${w(net - left)} over what is left in the trimming plan (${w(Math.max(0, left))}). Has Shipping approved?`)) return;
+        if (net > left && !await okBox(`This truck is ${w(net - left)} over what is left in the trimming plan (${w(Math.max(0, left))}). Has Shipping approved?`)) return;
       }
       const payload = { carrierType: type, skipNo: c.skip?.no || "", carrierKg: c.kg };
       const label = carrierLabel(payload);
-      if (!confirm(`Confirm Digital PGI${late ? "\n\nLATE ENTRY — actual time: " + late.toLocaleString("en-GB") : ""}\n\nTruck: ${t.truckNo}\nPayload: ${label}${c.kg ? " (" + w(c.kg) + ")" : ""}\nGross: ${w(gross)}\nNet: ${w(net)}`)) return;
+      if (!await okBox(`Confirm Digital PGI${late ? "\n\nLATE ENTRY — actual time: " + late.toLocaleString("en-GB") : ""}\n\nTruck: ${t.truckNo}\nPayload: ${label}${c.kg ? " (" + w(c.kg) + ")" : ""}\nGross: ${w(gross)}\nNet: ${w(net)}`)) return;
       $("pgiBtn").disabled = true;
       const res = await pgi(t, gross, payload, override, late), done = res.net;
       closePgi();
@@ -1488,7 +1519,7 @@
                           [{ id: "reason", label: "Reason (e.g. truck already on the way)" }]);
       if (!r) return;
       deviation = r.reason;
-    } else if (!confirm(text)) return;
+    } else if (!await okBox(text)) return;
     $("disNext2").disabled = true;
     try {
       await discharge(t, disHold, deviation, late);

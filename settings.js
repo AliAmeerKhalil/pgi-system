@@ -48,11 +48,11 @@ export async function getCurrentVessel() {
   if (!v.exists()) return null;
   const d = v.data();
   // Vessels made before v0.3.0 had one shared limit.
-  return { id: v.id, loadedKg: 0, tripCount: 0, holds: {}, ...d,
+  return { id: v.id, loadedKg: 0, tripCount: 0, holds: {}, cargoType: "bulk", ...d,
            maxSkipKg: d.maxSkipKg ?? d.maxLoadKg ?? 0, maxContainerKg: d.maxContainerKg ?? d.maxLoadKg ?? 0 };
 }
 
-function vesselFields(v) {
+function vesselFields(v, type = "bulk") {
   const mt = (x, label, required = true) => {
     const n = Number(x);
     if (x === "" || x === null || x === undefined) { if (required) throw new Error(`Enter ${label}`); return 0; }
@@ -61,6 +61,8 @@ function vesselFields(v) {
   };
   if (!v.name.trim()) throw new Error("Enter the vessel name");
   if (!v.cargo.trim()) throw new Error("Enter the cargo name");
+  // Beams vessels have no weighing: quantities come from the uploaded files.
+  if (type === "beams") return { name: v.name.trim(), cargo: v.cargo.trim() };
   const totalKg = mt(v.totalMt, "Total quantity");
   const trimmingKg = mt(v.trimmingMt, "Trimming quantity", false);
   const maxSkipKg = mt(v.maxSkipMt, "Max net per skip");
@@ -74,14 +76,15 @@ function vesselFields(v) {
 export async function createVessel(v) {
   const open = await getDocs(query(collection(db, "vessels"), where("status", "==", "active")));
   if (!open.empty) throw new Error(`Vessel "${open.docs[0].data().name}" is still active. Close it first (comes in a later step).`);
-  const data = { ...vesselFields(v), status: "active", loadedKg: 0, tripCount: 0, createdAt: serverTimestamp() };
+  const cargoType = v.cargoType === "beams" ? "beams" : "bulk";
+  const data = { ...vesselFields(v, cargoType), cargoType, status: "active", loadedKg: 0, tripCount: 0, createdAt: serverTimestamp() };
   const ref = await addDoc(collection(db, "vessels"), data);
   await setDoc(doc(db, "settings", "current"), { vesselId: ref.id });
-  await logAction("create vessel", data.name);
+  await logAction("create vessel", `${data.name} (${cargoType})`);
 }
 
 export async function updateVessel(vessel, v) {
-  const data = vesselFields(v);
+  const data = vesselFields(v, vessel.cargoType);
   const changes = Object.keys(data).filter(k => data[k] !== vessel[k]).map(k => `${k}: ${vessel[k]} → ${data[k]}`);
   if (!changes.length) return;
   await updateDoc(doc(db, "vessels", vessel.id), data);
