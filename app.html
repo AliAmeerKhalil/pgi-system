@@ -290,12 +290,12 @@
     <div class="card statusbar" id="bmBar"></div>
     <div class="card mt" id="bmUpload">
       <h2>Files</h2>
-      <p class="muted">1) Loading sequence: decides the vessel's lines and holds. 2) Packing list (US_CUSTOMER_ORDER): refreshes the SAP figures only. Upload it again whenever SAP changes.</p>
+      <p class="muted">1) Loading sequence: the vessel's lines, holds and order. 2) Customer report (ZSD014): refreshes the SAP figures only. Upload it again whenever SAP changes.</p>
       <div class="grid">
         <div><label>Loading sequence (.xlsx)</label><input type="file" id="bmSeqFile" accept=".xlsx,.xlsm,.xls"></div>
         <div><button class="btn" id="bmSeqBtn">Upload sequence</button></div>
-        <div><label>Packing list (.xlsx)</label><input type="file" id="bmSapFile" accept=".xlsx,.xlsm,.xls"></div>
-        <div><button class="btn" id="bmSapBtn">Upload packing list</button></div>
+        <div><label>Customer report ZSD014 (.xlsx)</label><input type="file" id="bmSapFile" accept=".xlsx,.xlsm,.xls"></div>
+        <div><button class="btn" id="bmSapBtn">Upload customer report</button></div>
       </div>
       <div class="hint" id="bmFiles"></div>
       <div class="error" id="bmMsg"></div>
@@ -303,9 +303,11 @@
     <div class="card mt">
       <div class="grid">
         <div><label>Hold</label><select id="bmHold"></select></div>
-        <div><label>Search</label><input id="bmSearch" placeholder="SSN, SO, size, customer..."></div>
+        <div><label>Search</label><input id="bmSearch" placeholder="SSN, SO, size, customer, color..."></div>
         <div><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="bmAlerts" style="width:auto"> Alerts only</label></div>
+        <div><button class="btn light" id="bmColsBtn" type="button">Columns</button></div>
       </div>
+      <div id="bmCols" class="mt" style="display:none"></div>
       <div id="bmTable" class="mt"></div>
     </div>
   </section>
@@ -504,7 +506,7 @@
   import { manualTrip, editTrip, STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
            checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped, setTruckHolds, allowAnyHold, askOtherHold, holdsOf,
            previewBackfill, applyBackfill } from "./trips.js";
-  import { parseSequence, saveSequenceFile, parsePacking, savePacking, lineStatus } from "./beams.js";
+  import { parseSequence, saveSequenceFile, parsePacking, savePacking, lineStatus, lineColor, setManualColor, clearColorChange } from "./beams.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
@@ -724,13 +726,85 @@
   let bmVessel = null;
   const fmtT = (ts) => ts?.toDate ? ts.toDate().toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
   const COLORS = { BLUE: "#2f6fd1", YELLOW: "#f2c400", RED: "#d64545", GREEN: "#2e9d5b", PINK: "#e77fb3", WHITE: "#ffffff", ORANGE: "#f28c28", BLACK: "#222", PURPLE: "#7b4fc9", BROWN: "#8a5a2b", GREY: "#9aa3ad", GRAY: "#9aa3ad" };
-  const colorChip = (c) => c ? `<span class="tag" style="background:${COLORS[c] || "#e8edf4"};color:${["YELLOW", "WHITE", "PINK"].includes(c) || !COLORS[c] ? "#222" : "#fff"};border:1px solid #ccd">${esc(c)}</span>` : `<span class="tag">No color</span>`;
+  const DARK_TEXT = ["YELLOW", "WHITE", "PINK"];
+  // One chip, split into equal parts for two colors ("BLACK+YELLOW").
+  const colorChip = (c) => {
+    if (!c) return `<span class="tag">No color</span>`;
+    const parts = c.split("+");
+    const bg = parts.length === 1 ? (COLORS[c] || "#e8edf4")
+      : `linear-gradient(90deg, ${parts.map((p, i) => `${COLORS[p] || "#e8edf4"} ${i * 100 / parts.length}% ${(i + 1) * 100 / parts.length}%`).join(", ")})`;
+    const dark = parts.length === 1 && COLORS[c] && !DARK_TEXT.includes(c);
+    return `<span class="tag" style="background:${bg};color:${dark ? "#fff" : "#222"};border:1px solid #ccd;${parts.length > 1 ? "text-shadow:0 0 3px #fff;font-weight:600" : ""}">${esc(parts.join(" + "))}</span>`;
+  };
+  const canEditBm = () => ["admin", "shipping"].includes(me.role);
+  const pair = (a, b) => `${a ?? "—"} / ${b ?? "—"}`;
+  // Table columns. fixed: cannot be hidden.
+  const BM_COLS = [
+    { k: "hold", t: "Hold", fixed: true, v: l => esc(l.hold) },
+    { k: "sn", t: "SN", fixed: true, v: l => l.sn ?? "" },
+    { k: "ssn", t: "Special Stock No.", fixed: true, v: l => esc(l.ssn) },
+    { k: "so", t: "Sales order / item", v: l => `${esc(l.so)} / ${esc(l.item)}` },
+    { k: "desc", t: "Description", v: l => esc(l.desc) },
+    { k: "size", t: "Size", v: l => esc(l.size) },
+    { k: "len", t: "Length", v: l => l.len || "" },
+    { k: "color", t: "Color", v: l => colorCell(l) },
+    { k: "customer", t: "Customer", v: l => esc(l.sap?.customer || l.customer) },
+    { k: "soBP", t: "SO bndl / pcs", v: l => pair(l.sap?.soB ?? l.soB, l.sap?.soP ?? l.soP) },
+    { k: "dispBP", t: "Disp. bndl / pcs", v: l => pair(l.sap?.dispB, l.sap?.dispP) },
+    { k: "remP", t: "Remaining pcs", v: l => l.sap ? Math.max(0, (l.sap.soP ?? l.soP) - l.sap.dispP) : "—" },
+    { k: "stockBP", t: "Stock bndl / pcs", v: l => pair(l.sap?.stockB, l.sap?.stockP) },
+    { k: "soMt", t: "SO MT", v: l => ((l.sap?.soKg ?? l.soKg) / 1000).toFixed(3) },
+    { k: "dispMt", t: "Disp. MT", v: l => l.sap ? (l.sap.dispKg / 1000).toFixed(3) : "—" },
+    { k: "schMt", t: "Sch. MT", v: l => l.sap?.schKg != null ? (l.sap.schKg / 1000).toFixed(3) : "—" },
+    { k: "schBP", t: "Sch. bndl / pcs", v: l => pair(l.sap?.schB, l.sap?.schP) },
+    { k: "loc", t: "Location", v: l => esc(l.sap?.loc || "") },
+    { k: "status", t: "Status", fixed: true, v: l => statusCell(l) }
+  ];
+  const BM_DEFAULT = ["admin", "shipping"].includes(me.role)
+    ? ["desc", "color", "customer", "soBP", "dispBP", "stockBP", "schMt", "loc"]
+    : ["desc", "len", "color", "customer", "remP"];
+  const colsKey = `bmCols:${me.role}`;
+  function bmShown() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(colsKey) || "null"); } catch { saved = null; }
+    const on = new Set(Array.isArray(saved) ? saved : BM_DEFAULT);
+    return BM_COLS.filter(c => c.fixed || on.has(c.k));
+  }
+  function drawColPicker() {
+    const on = new Set(bmShown().map(c => c.k));
+    $("bmCols").innerHTML = `<div class="actions">${BM_COLS.filter(c => !c.fixed).map(c =>
+      `<label style="display:flex;gap:6px;align-items:center;margin-right:12px"><input type="checkbox" data-col="${c.k}" style="width:auto" ${on.has(c.k) ? "checked" : ""}> ${esc(c.t)}</label>`).join("")}
+      <button class="btn small light" id="bmColsReset" type="button">Reset</button></div>`;
+    $("bmCols").querySelectorAll("[data-col]").forEach(b => b.onchange = () => {
+      const keys = [...$("bmCols").querySelectorAll("[data-col]:checked")].map(x => x.dataset.col);
+      try { localStorage.setItem(colsKey, JSON.stringify(keys)); } catch { /* storage off: keep for this view only */ }
+      drawBeams();
+    });
+    $("bmColsReset").onclick = () => { try { localStorage.removeItem(colsKey); } catch { } drawColPicker(); drawBeams(); };
+  }
+  $("bmColsBtn").onclick = () => {
+    const open = $("bmCols").style.display === "none";
+    $("bmCols").style.display = open ? "" : "none";
+    if (open) drawColPicker();
+  };
+  function colorCell(l) {
+    const c = lineColor(l);
+    return `${colorChip(c)}${l.manualColor !== undefined ? ` <span title="Set by shipping">✎</span>` : ""}`
+      + (canEditBm() ? ` <button class="btn small light" data-bmcolor="${l.ssn}" type="button">Edit</button>` : "");
+  }
+  function statusCell(l) {
+    const stCls = { done: "loaded", nosap: "", open: "truck_in" };
+    let h = `<span class="st ${l.st.alert ? "late" : stCls[l.st.key] || ""}">${esc(l.st.label)}</span>`;
+    if (l.colorChanged) h += `<div class="hint bad">Color changed in SAP: ${esc(l.colorChanged.from)} → ${esc(l.colorChanged.to)}
+      ${canEditBm() ? `<button class="btn small light" data-bmseen="${l.ssn}" type="button">Seen</button>` : ""}</div>`;
+    return h;
+  }
   async function renderBeams() {
     bmVessel = await getCurrentVessel();
     if (!bmVessel || bmVessel.cargoType !== "beams") { $("bmTable").innerHTML = `<p class="muted">No active Beams vessel.</p>`; return; }
-    $("bmUpload").style.display = ["admin", "shipping"].includes(me.role) ? "" : "none";
+    $("bmUpload").style.display = canEditBm() ? "" : "none";
     const bm = bmVessel.bm || {};
-    $("bmFiles").textContent = `Sequence: ${bm.seqFile || "not uploaded"} (${fmtT(bm.seqAt)}) · Packing list: ${bm.sapFile || "not uploaded"} (${fmtT(bm.sapAt)})`;
+    $("bmFiles").textContent = `Sequence: ${bm.seqFile || "not uploaded"} (${fmtT(bm.seqAt)}) · Customer report: ${bm.sapFile || "not uploaded"} (${fmtT(bm.sapAt)})`;
     const holds = [...new Set(Object.values(bm.lines || {}).map(l => l.hold))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     const cur = $("bmHold").value;
     $("bmHold").innerHTML = `<option value="">All holds</option>` + holds.map(h => `<option ${h === cur ? "selected" : ""}>${esc(h)}</option>`).join("");
@@ -738,27 +812,40 @@
   }
   function drawBeams() {
     const lines = Object.entries(bmVessel?.bm?.lines || {}).map(([ssn, l]) => ({ ssn, ...l, st: lineStatus(l) }));
-    const n = lines.length, done = lines.filter(l => l.st.key === "done").length, al = lines.filter(l => l.st.alert).length;
+    const n = lines.length, done = lines.filter(l => l.st.key === "done").length;
+    const al = lines.filter(l => l.st.alert || l.colorChanged).length;
     const sum = (f) => lines.reduce((a, l) => a + (f(l) || 0), 0);
     $("bmBar").innerHTML = `<div>Vessel<b>${esc(bmVessel.name)}</b></div><div>Lines<b>${n}</b></div><div>Completed<b>${done}</b></div>
       <div>Alerts<b style="color:${al ? "var(--bad)" : ""}">${al}</b></div>
       <div>Pieces (SAP)<b>${sum(l => l.sap?.dispP)} / ${sum(l => l.sap?.soP ?? l.soP)}</b></div>
       <div>MT (SAP)<b>${(sum(l => l.sap?.dispKg) / 1000).toFixed(3)} / ${(sum(l => l.sap?.soKg ?? l.soKg) / 1000).toFixed(3)}</b></div>
       <div>Last SAP update<b>${fmtT(bmVessel.bm?.sapAt)}</b></div>`;
-    const h = $("bmHold").value, q = $("bmSearch").value.trim().toLowerCase(), onlyAl = $("bmAlerts").checked;
-    const rows = lines.filter(l => (!h || l.hold === h) && (!onlyAl || l.st.alert)
-      && (!q || [l.ssn, l.so, l.desc, l.size, l.customer, l.color, l.sap?.loc].join(" ").toLowerCase().includes(q)))
-      .sort((a, b) => a.hold.localeCompare(b.hold, undefined, { numeric: true }) || a.ssn.localeCompare(b.ssn));
     if (!n) { $("bmTable").innerHTML = `<p class="muted">Upload the loading sequence to start.</p>`; return; }
-    const stCls = { done: "loaded", nosap: "", open: "truck_in" };
-    $("bmTable").innerHTML = `<div style="overflow-x:auto"><table><thead><tr><th>Hold</th><th>Special Stock No.</th><th>Description</th><th>Color</th><th>Customer</th>
-      <th>SO bndl / pcs</th><th>Disp. bndl / pcs</th><th>Stock bndl / pcs</th><th>Sch. MT</th><th>Location</th><th>Status</th></tr></thead><tbody>
-      ${rows.map(l => { const s = l.sap || {}; return `<tr>
-        <td>${esc(l.hold)}</td><td>${esc(l.ssn)}</td><td>${esc(l.desc)}</td><td>${colorChip(l.color)}</td><td>${esc(l.customer)}</td>
-        <td>${s.soB ?? l.soB} / ${s.soP ?? l.soP}</td><td>${s.dispB ?? "—"} / ${s.dispP ?? "—"}</td><td>${s.stockB ?? "—"} / ${s.stockP ?? "—"}</td>
-        <td>${s.schKg != null ? (s.schKg / 1000).toFixed(3) : "—"}</td><td>${esc(s.loc || "")}</td>
-        <td><span class="st ${l.st.alert ? "late" : stCls[l.st.key] || ""}">${esc(l.st.label)}</span></td></tr>`; }).join("")}
+    const h = $("bmHold").value, q = $("bmSearch").value.trim().toLowerCase(), onlyAl = $("bmAlerts").checked;
+    // Same order as the sequence file.
+    const rows = lines.filter(l => (!h || l.hold === h) && (!onlyAl || l.st.alert || l.colorChanged)
+      && (!q || [l.ssn, l.so, l.desc, l.size, l.customer, l.sap?.customer, lineColor(l), l.sap?.loc].join(" ").toLowerCase().includes(q)))
+      .sort((a, b) => (a.ord ?? 1e9) - (b.ord ?? 1e9) || a.ssn.localeCompare(b.ssn));
+    const cols = bmShown();
+    $("bmTable").innerHTML = `<div style="overflow-x:auto"><table><thead><tr>${cols.map(c => `<th>${esc(c.t)}</th>`).join("")}</tr></thead><tbody>
+      ${rows.map(l => `<tr>${cols.map(c => `<td>${c.v(l)}</td>`).join("")}</tr>`).join("")}
       </tbody></table></div><div class="hint">${rows.length} of ${n} lines shown</div>`;
+    $("bmTable").querySelectorAll("[data-bmcolor]").forEach(b => b.onclick = () => editBmColor(b.dataset.bmcolor));
+    $("bmTable").querySelectorAll("[data-bmseen]").forEach(b => b.onclick = async () => {
+      try { await clearColorChange(bmVessel, b.dataset.bmseen); await renderBeams(); } catch (ex) { alert(ex.message); }
+    });
+  }
+  async function editBmColor(ssn) {
+    const l = bmVessel.bm.lines[ssn];
+    const r = await ask("Line color", `${ssn}\nNow: ${lineColor(l) || "No color"}${l.manualColor !== undefined ? " (set by shipping)" : ""}\n`
+      + `Type a color (BLUE) or two colors (BLACK+YELLOW). Type NONE for no color. Leave empty to go back to the SAP color.`,
+      [{ id: "c", label: "Color", value: l.manualColor ?? "", required: false }]);
+    if (!r) return;
+    try {
+      const v = r.c.trim();
+      await setManualColor(bmVessel, ssn, v === "" ? null : /^none$/i.test(v) ? "" : v);
+      await renderBeams();
+    } catch (ex) { alert(ex.message); }
   }
   ["bmHold", "bmAlerts"].forEach(id => $(id).onchange = drawBeams);
   $("bmSearch").oninput = drawBeams;
@@ -774,12 +861,12 @@
         const holds = {}; Object.values(p.lines).forEach(l => holds[l.hold] = (holds[l.hold] || 0) + 1);
         if (await choose("Upload loading sequence", `${f.name}\n${n} lines: ${Object.entries(holds).map(([k, v]) => `${k}: ${v}`).join(", ")}`
           + (p.dup.length ? `\n${p.dup.length} repeated lines ignored.` : "")
-          + (had ? `\n\nThis replaces the current ${had} lines (SAP figures are kept).` : ""), [["ok", "Save"], ["no", "Cancel"]]) !== "ok") return;
+          + (had ? `\n\nThis replaces the current ${had} lines (SAP figures and manual colors are kept).` : ""), [["ok", "Save"], ["no", "Cancel"]]) !== "ok") return;
         await saveSequenceFile(bmVessel, p, f.name);
       } else {
         if (!Object.keys(bmVessel.bm?.lines || {}).length) throw new Error("Upload the loading sequence first.");
         const p = await parsePacking(f, bmVessel);
-        if (await choose("Upload packing list", `${f.name}\n${Object.keys(p.sap).length} lines will be updated.`
+        if (await choose("Upload customer report (ZSD014)", `${f.name}\n${Object.keys(p.sap).length} lines will be updated.`
           + (p.missing.length ? `\n${p.missing.length} vessel lines are not in this file (left as they are).` : "")
           + (p.newInSo.length ? `\n${p.newInSo.length} lines in the same sales orders are not in the sequence (ignored).` : ""), [["ok", "Save"], ["no", "Cancel"]]) !== "ok") return;
         await savePacking(bmVessel, p, f.name);

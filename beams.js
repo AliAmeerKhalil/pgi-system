@@ -39,6 +39,15 @@ const ssnOf = (v) => {
 const ssnFrom = (so, item) => (/^\d{10}$/.test(txt(so)) && /^\d+$/.test(txt(item))) ? txt(so) + txt(item).padStart(6, "0") : "";
 const validSsn = (s) => /^\d{12,18}$/.test(s);
 
+// Colors: "." / "No Color" / empty = none. Two colors are written with "+": "BLACK + YELLOW" -> "BLACK+YELLOW".
+export const normColor = (v) => {
+  const t = txt(v);
+  if (/^(\.|-|no ?colou?r|none|)$/i.test(t)) return "";
+  return t.split("+").map(x => x.trim().toUpperCase()).filter(Boolean).join("+");
+};
+// The color the line uses: manual (shipping) first, then the SAP report, then the sequence file.
+export const lineColor = (l) => l.manualColor ?? (l.sap?.color || l.color || "");
+
 // Finds the header row (the one holding "Special Stock Number") and maps column names to positions.
 function table(rows) {
   const hi = rows.findIndex(r => r.some(c => norm(c) === "specialstocknumber" || norm(c) === "specstockno"));
@@ -72,25 +81,26 @@ export async function parseSequence(file) {
     ssn: t.col("Special Stock Number"), so: t.col("Sales document"), item: t.col("Sales Document Item"),
     desc: t.col("Description"), len: t.col("Length"), size: t.col("Size"), kgm: t.col("KgPerMeter"),
     soQty: t.col("Sales Order Qty"), soB: t.col("SO - Number of Bundles"), soP: t.col("SO - Number of Pieces"),
-    bpb: t.col("Bars Per Bundle"), color: t.col("Color Code", "Color Coding"), hold: t.col("Hold Number")
+    bpb: t.col("Bars Per Bundle"), color: t.col("Color Code", "Color Coding"), hold: t.col("Hold Number"), sn: t.col("SN", "S/N")
   };
   if (c.hold < 0) throw new Error('The sequence file has no "Hold Number" column.');
   // Optional sheet "Customer Color": Sales order | Customer | Color (no header).
   const custSheet = Object.entries(book).find(([n]) => norm(n) === "customercolor");
   const cust = {};
   if (custSheet) for (const r of custSheet[1]) if (txt(r[0])) cust[txt(r[0])] = { customer: txt(r[1]), color: txt(r[2]) };
-  const lines = {}; const dup = [];
+  const lines = {}; const dup = []; let ord = 0;
   for (const r of t.rows) {
     const ssn = t.keyOf(r);
     if (!validSsn(ssn)) continue;
     if (lines[ssn]) { dup.push(ssn); continue; }
     const so = txt(r[c.so]) || ssn.slice(0, 10);
-    const color = txt(r[c.color]) || cust[so]?.color || "";
+    const color = normColor(r[c.color]) || normColor(cust[so]?.color);
+    ord++;
     lines[ssn] = {
       so, item: txt(r[c.item]) || String(Number(ssn.slice(10)) || ""), desc: txt(r[c.desc]),
       len: num(r[c.len]), size: txt(r[c.size]), kgm: num(r[c.kgm]),
       soKg: Math.round(num(r[c.soQty]) * 1000), soB: num(r[c.soB]), soP: num(r[c.soP]), bpb: num(r[c.bpb]),
-      color: /^(\.|no ?color|)$/i.test(color) ? "" : color.toUpperCase(),
+      color, ord, sn: (c.sn >= 0 && num(r[c.sn])) || ord,
       customer: cust[so]?.customer || "", hold: txt(r[c.hold]).toUpperCase()
     };
   }
@@ -102,14 +112,18 @@ export async function parseSequence(file) {
 export async function saveSequenceFile(vessel, parsed, fileName) {
   const old = vessel.bm?.lines || {};
   const lines = {};
-  for (const [ssn, l] of Object.entries(parsed.lines)) lines[ssn] = { ...l, sap: old[ssn]?.sap || null };
+  for (const [ssn, l] of Object.entries(parsed.lines)) {
+    lines[ssn] = { ...l, sap: old[ssn]?.sap || null };
+    if (old[ssn]?.manualColor !== undefined) lines[ssn].manualColor = old[ssn].manualColor;
+    if (old[ssn]?.colorChanged) lines[ssn].colorChanged = old[ssn].colorChanged;
+  }
   await updateDoc(doc(db, "vessels", vessel.id), {
     "bm.lines": lines, "bm.seqFile": fileName, "bm.seqAt": serverTimestamp()
   });
   await logAction("beams: upload loading sequence", `${vessel.name} | ${fileName} | ${Object.keys(lines).length} lines`);
 }
 
-// ---- Packing list (US_CUSTOMER_ORDER from SAP): refreshes only the SAP columns ----
+// ---- Customer report (ZSD014 from SAP): refreshes only the SAP columns ----
 export async function parsePacking(file, vessel) {
   const t = pickTable(await readBook(file));
   const c = {
@@ -120,7 +134,8 @@ export async function parsePacking(file, vessel) {
     schP: t.col("Scheduled Pieces"), loc: t.col("Location"), customer: t.col("Customer Name"), color: t.col("Color Code"),
     tol: t.col("LC Overdeliv. Tolerance")
   };
-  for (const k of ["ssn", "dispP", "stockP", "schKg"]) if (c[k] < 0) throw new Error(`The packing list is missing the column for ${k}.`);
+  const need = { ssn: "Special Stock Number", dispP: "Dispatched Pieces", stockP: "Stock (Pieces)", schKg: "Scheduled Qty (MT)" };
+  for (const k of Object.keys(need)) if (c[k] < 0) throw new Error(`The customer report is missing the column "${need[k]}".`);
   const mine = vessel.bm?.lines || {};
   const sap = {}; const newInSo = [];
   const sos = new Set(Object.values(mine).map(l => l.so));
@@ -134,7 +149,7 @@ export async function parsePacking(file, vessel) {
       dispKg: Math.round(g(c.dispKg) * 1000), dispB: g(c.dispB), dispP: g(c.dispP),
       stockKg: Math.round(g(c.stockKg) * 1000), stockB: g(c.stockB), stockP: g(c.stockP),
       schKg: Math.round(g(c.schKg) * 1000), schB: g(c.schB), schP: g(c.schP),
-      loc: g(c.loc, txt) || "", customer: g(c.customer, txt) || "", color: g(c.color, txt) || ""
+      loc: g(c.loc, txt) || "", customer: g(c.customer, txt) || "", color: c.color >= 0 ? normColor(r[c.color]) : ""
     };
   }
   const missing = Object.keys(mine).filter(s => !sap[s]);
@@ -147,9 +162,27 @@ export async function savePacking(vessel, parsed, fileName) {
     upd[`bm.lines.${ssn}.sap`] = s;
     const l = vessel.bm.lines[ssn];
     if (!l.customer && s.customer) upd[`bm.lines.${ssn}.customer`] = s.customer;
+    // A color change after loading started is flagged: early bundles may carry the old color.
+    const before = l.sap?.color || l.color || "";
+    if (s.color && before && s.color !== before && (l.sap?.dispP || 0) > 0 && l.manualColor === undefined)
+      upd[`bm.lines.${ssn}.colorChanged`] = { from: before, to: s.color };
   }
   await updateDoc(doc(db, "vessels", vessel.id), upd);
-  await logAction("beams: upload packing list", `${vessel.name} | ${fileName} | ${Object.keys(parsed.sap).length} lines updated`);
+  await logAction("beams: upload customer report", `${vessel.name} | ${fileName} | ${Object.keys(parsed.sap).length} lines updated`);
+}
+
+// ---- Manual color (shipping). null removes it and the line goes back to the SAP color. ----
+export async function setManualColor(vessel, ssn, color) {
+  const { deleteField } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+  const l = vessel.bm.lines[ssn];
+  const val = color === null ? deleteField() : normColor(color);
+  await updateDoc(doc(db, "vessels", vessel.id), { [`bm.lines.${ssn}.manualColor`]: val, [`bm.lines.${ssn}.colorChanged`]: deleteField() });
+  await logAction("beams: manual color", `${vessel.name} | ${ssn} | ${lineColor(l) || "none"} → ${color === null ? "(SAP color)" : normColor(color) || "none"}`);
+}
+export async function clearColorChange(vessel, ssn) {
+  const { deleteField } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+  await updateDoc(doc(db, "vessels", vessel.id), { [`bm.lines.${ssn}.colorChanged`]: deleteField() });
+  await logAction("beams: color change seen", `${vessel.name} | ${ssn}`);
 }
 
 // ---- Line status from the last SAP upload ----
