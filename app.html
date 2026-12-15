@@ -363,6 +363,13 @@
       <div class="error" id="dnMsg"></div>
     </div>
 
+    <div class="card mt" id="reopenCard" style="display:none">
+      <h2>Closed vessels</h2>
+      <p class="muted">Reopen a closed vessel (admin). Only possible when no vessel is active. Trucks that were cancelled when it was closed stay cancelled.</p>
+      <div id="reopenList"></div>
+      <div class="error" id="reopenMsg"></div>
+    </div>
+
     <div class="card mt danger" id="closeCard" style="display:none">
       <h2>Close vessel</h2>
       <p class="muted">Use when loading is finished, or to put test data away. The vessel and its trips are kept,
@@ -489,7 +496,7 @@
   import { getSettings, saveSettings, shiftEnd, getCurrentVessel, createVessel, updateVessel,
            listSkips, saveSkip, deleteSkip, skipIsOverdue, saveHolds, closeVessel, setTrimPhase, saveTrimPlan,
            stepLocked, saveSequence, nextStepFor, openHold, closeHold, setAllowance,
-           stepOpenPlan, openStep, resumeHold, setHoldStep, setHoldReserved } from "./settings.js";
+           stepOpenPlan, openStep, resumeHold, setHoldStep, setHoldReserved, reopenVessel } from "./settings.js";
   import { getDelayTypes, addDelayType, removeDelayType, addDelay, startDelay, endDelay, editDelay, deleteDelay, listDelays, fmtMin }
     from "./delays.js";
   import { lastLoadReads, listVessels, loadVesselTrips, shiftRange, buildShiftReport, shiftTrips, getNotes, saveNotes, downloadCsv }
@@ -516,7 +523,7 @@
   const tabs = [["home", "Home"]];
   if (isBeams) {
     if (me.role !== "visitor") tabs.push(["beams", "Control sheet"]);
-    if (["admin", "shipping"].includes(me.role)) tabs.push(["delay", "Delays"], ["vessel", "Vessel"]);
+    if (["admin", "shipping"].includes(me.role)) tabs.push(["rep", "Reports"], ["delay", "Delays"], ["vessel", "Vessel"]);
   } else {
     if (["admin", "weighbridge"].includes(me.role)) tabs.push(["weigh", "Weighbridge"]);
     if (me.role === "admin") tabs.push(["manual", "Manual entry"]);
@@ -661,6 +668,7 @@
     const beamsV = vessel?.cargoType === "beams";
     $("stowCard").style.display = vessel && !beamsV ? "" : "none";
     $("closeCard").style.display = vessel && me.role === "admin" ? "" : "none";
+    drawReopen();
     $("dnCard").style.display = vessel && !beamsV && me.role === "admin" ? "" : "none";
     if (beamsV) { $("trimCard") && ($("trimCard").style.display = "none"); return; }
     drawTrimCard();
@@ -668,6 +676,31 @@
       .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
       .map(([no, h]) => ({ no, targetMt: h.targetKg / 1000, loadedKg: h.loadedKg || 0 })) : [];
     drawStow();
+  }
+  async function drawReopen() {
+    const show = !vessel && me.role === "admin";
+    $("reopenCard").style.display = show ? "" : "none";
+    if (!show) return;
+    $("reopenMsg").textContent = "";
+    const closed = (await listVessels()).filter(v => v.status === "closed");
+    $("reopenList").innerHTML = closed.length ? `<table><thead><tr><th>Vessel</th><th>Type</th><th>Closed</th><th></th></tr></thead><tbody>
+      ${closed.map(v => `<tr><td>${esc(v.name)}</td><td>${v.cargoType === "beams" ? "Beams" : "Bulk"}</td>
+        <td>${v.closedAt?.toDate ? v.closedAt.toDate().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : ""} ${esc(v.closedBy || "")}</td>
+        <td><button class="btn small" data-reopen="${v.id}">Reopen</button></td></tr>`).join("")}</tbody></table>`
+      : `<p class="muted">No closed vessels.</p>`;
+    $("reopenList").querySelectorAll("[data-reopen]").forEach(b => b.onclick = async () => {
+      const v = closed.find(x => x.id === b.dataset.reopen);
+      try {
+        const r = await ask("Reopen vessel", `Type the vessel name and your password to reopen ${v.name}.`,
+          [{ id: "name", label: "Vessel name" }, { id: "pw", label: "Your password", type: "password" }]);
+        if (!r) return;
+        if (r.name !== v.name) throw new Error("The vessel name does not match.");
+        await checkOwnPassword(r.pw);
+        await reopenVessel(v);
+        alert(`${v.name} is active again. The page will reload.`);
+        location.reload();
+      } catch (ex) { $("reopenMsg").textContent = ex.message; }
+    });
   }
   function toggleVType() {
     const beams = $("vType").value === "beams";
@@ -2016,7 +2049,8 @@
     if (!repSettings) {
       repSettings = await getSettings();
       const cur = await getCurrentVessel();
-      repVessels = (await listVessels()).filter(v => me.role === "admin" || v.status === "active");
+      repVessels = (await listVessels()).filter(v => v.cargoType !== "beams"
+        && (["admin", "shipping"].includes(me.role) || v.status === "active"));
       $("rVessel").innerHTML = repVessels.map(v =>
         `<option value="${v.id}" ${cur && v.id === cur.id ? "selected" : ""}>${esc(v.name)} — ${esc(v.cargo)}${v.status === "active" ? " (current)" : " (closed)"}</option>`).join("")
         || `<option value="">No vessels</option>`;
@@ -2101,7 +2135,8 @@
     const sum = rows.reduce((a, r) => ({ count: a.count + r.c.count, kg: a.kg + r.c.kg, totCount: a.totCount + r.c.totCount, totKg: a.totKg + r.c.totKg }),
                             { count: 0, kg: 0, totCount: 0, totKg: 0 });
     const target = reportTarget();
-    const canNote = me.role !== "visitor";
+    const repClosed = repVessels.find(v => v.id === $("rVessel").value)?.status === "closed";
+    const canNote = me.role !== "visitor" && (me.role === "admin" || !repClosed);
     $("rOut").innerHTML = `
       <p><b>${esc(vessel.name)}</b> — ${esc(vessel.cargo)} · ${esc(shift)} ${date} · ${range.from} to ${range.to}</p>
       <div style="overflow-x:auto"><table class="rep">

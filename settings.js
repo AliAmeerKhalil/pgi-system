@@ -165,6 +165,16 @@ export async function closeVessel(vessel, clearTrucks) {
   await logAction("close vessel", `${vessel.name} | ${open.size} open trips cancelled${clearTrucks ? " | trucks list cleared" : ""}`);
 }
 
+// ---- Reopen a closed vessel (admin). Trips cancelled at closing stay cancelled. ----
+export async function reopenVessel(vessel) {
+  const open = await getDocs(query(collection(db, "vessels"), where("status", "==", "active")));
+  if (!open.empty) throw new Error(`Vessel "${open.docs[0].data().name}" is active. Close it first.`);
+  await updateDoc(doc(db, "vessels", vessel.id),
+    { status: "active", reopenedAt: serverTimestamp(), reopenedBy: window.__profile?.name || "" });
+  await setDoc(doc(db, "settings", "current"), { vesselId: vessel.id });
+  await logAction("reopen vessel", vessel.name);
+}
+
 // ---- Trimming: stop for the draft survey, then load to the captain's plan ----
 export async function setTrimPhase(vessel, phase) {
   await updateDoc(doc(db, "vessels", vessel.id), { trimPhase: phase });
