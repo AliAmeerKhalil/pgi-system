@@ -28,7 +28,11 @@ header nav { display: flex; gap: 4px; flex: 1; flex-wrap: wrap; }
 header nav button { background: transparent; color: #c9d6e6; border: 0; padding: 7px 12px; border-radius: 6px; cursor: pointer; }
 header nav button.active { background: #24476f; color: #fff; }
 header .who { font-size: 13px; color: #c9d6e6; }
-main { max-width: 1100px; margin: 20px auto; padding: 0 16px; }
+main { max-width: 1600px; margin: 20px auto; padding: 0 16px; }
+/* Beams screens use the full width: their tables have many columns. */
+main:has(#sec-beams.active), main:has(#sec-bmdash.active) { max-width: none; }
+#bmTable td, #bdTable td { white-space: nowrap; }
+#bmTable td, #bdTable td { vertical-align: top; }
 .section { display: none; }
 .section.active { display: block; }
 h2 { font-size: 18px; margin: 0 0 14px; }
@@ -132,3 +136,12 @@ table.rep input { border: 1px solid var(--line); border-radius: 4px; padding: 4p
 label.hk { display: inline-flex; align-items: center; gap: 3px; margin: 0 8px 0 0; color: var(--ink); font-size: 13px; }
 label.hk input { width: auto; }
 label.hk.rsv { color: #7b2cbf; font-weight: 700; }
+
+/* Phones: less padding and smaller table text so more fits on the screen. */
+@media (max-width: 600px) {
+  main { margin: 8px auto; padding: 0 6px; }
+  .card { padding: 12px; }
+  th, td { padding: 5px 6px; font-size: 12px; }
+  .statusbar div { padding: 8px 12px; min-width: 0; }
+  .statusbar b { font-size: 14px; }
+}
