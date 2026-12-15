@@ -826,9 +826,23 @@
       ${canEditBm() ? `<button class="btn small light" data-bmseen="${l.ssn}" type="button">Seen</button>` : ""}</div>`;
     return h;
   }
+  // Live copy of the Beams vessel: any change (upload, color, sales order) redraws the open screen on every device.
+  let bmUnsub = null;
+  function bmWatch() {
+    if (bmUnsub || !bmVessel) return;
+    bmUnsub = watchVessel(bmVessel.id, (v) => {
+      bmVessel = { ...bmVessel, ...v, bm: v.bm };
+      if ($("sec-beams").classList.contains("active")) fillBeams();
+      if ($("sec-bmdash").classList.contains("active")) drawBmDash();
+    });
+  }
   async function renderBeams() {
     bmVessel = await getCurrentVessel();
     if (!bmVessel || bmVessel.cargoType !== "beams") { $("bmTable").innerHTML = `<p class="muted">No active Beams vessel.</p>`; return; }
+    bmWatch();
+    fillBeams();
+  }
+  function fillBeams() {
     $("bmUpload").style.display = canEditBm() ? "" : "none";
     const bm = bmVessel.bm || {};
     $("bmFiles").textContent = `Sequence: ${bm.seqFile || "not uploaded"} (${fmtT(bm.seqAt)}) · Customer report: ${bm.sapFile || "not uploaded"} (${fmtT(bm.sapAt)})`;
@@ -953,6 +967,7 @@
   async function renderBmDash() {
     bmVessel = await getCurrentVessel();
     if (!bmVessel || bmVessel.cargoType !== "beams") { $("bdTable").innerHTML = `<p class="muted">No active Beams vessel.</p>`; return; }
+    bmWatch();
     drawBmDash();
   }
   function drawBmDash() {
