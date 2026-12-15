@@ -30,7 +30,14 @@ async function readBook(file) {
 const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9%]/g, "");
 const txt = (v) => String(v ?? "").trim();
 const num = (v) => { const n = Number(String(v ?? "").toString().replace(/,/g, "").trim()); return isFinite(n) ? n : 0; };
-const ssnOf = (v) => txt(v).replace(/\.0+$/, "");
+// Special Stock Number: digits only (Excel may store it as a number, or as text with spaces).
+const ssnOf = (v) => {
+  if (typeof v === "number") return isFinite(v) ? BigInt(Math.round(v)).toString() : "";
+  return txt(v).replace(/\.0+$/, "").replace(/\D/g, "");
+};
+// Built from sales order + item when the SSN cell is empty: 3000006008 + 000020.
+const ssnFrom = (so, item) => (/^\d{10}$/.test(txt(so)) && /^\d+$/.test(txt(item))) ? txt(so) + txt(item).padStart(6, "0") : "";
+const validSsn = (s) => /^\d{12,18}$/.test(s);
 
 // Finds the header row (the one holding "Special Stock Number") and maps column names to positions.
 function table(rows) {
@@ -41,9 +48,20 @@ function table(rows) {
   return { rows: rows.slice(hi + 1), col };
 }
 
+// Picks the sheet with the most usable lines (a workbook may hold empty copies of the same headers).
 function pickTable(book) {
-  for (const [name, rows] of Object.entries(book)) { const t = table(rows); if (t) return { name, ...t }; }
-  throw new Error('No sheet with a "Special Stock Number" column was found in this file.');
+  let best = null; const seen = [];
+  for (const [name, rows] of Object.entries(book)) {
+    const t = table(rows); if (!t) continue;
+    const ci = t.col("Special Stock Number", "Spec.Stock No."), so = t.col("Sales document", "Sales Doc."), it = t.col("Sales Document Item", "Item", "Sales Order Item");
+    const keyOf = (r) => { const k = ssnOf(r[ci]); return validSsn(k) ? k : ssnFrom(r[so], r[it]); };
+    const count = t.rows.filter(r => validSsn(keyOf(r))).length;
+    seen.push(`"${name}": ${count} lines (first values: ${t.rows.slice(0, 3).map(r => JSON.stringify(r[ci])).join(", ")})`);
+    if (!best || count > best.count) best = { name, ...t, keyOf, count };
+  }
+  if (!best) throw new Error('No sheet with a "Special Stock Number" column was found in this file.');
+  if (!best.count) throw new Error("No lines were found. Sheets checked: " + seen.join(" | "));
+  return best;
 }
 
 // ---- Loading sequence file: decides which lines belong to the vessel and their hold ----
@@ -63,8 +81,8 @@ export async function parseSequence(file) {
   if (custSheet) for (const r of custSheet[1]) if (txt(r[0])) cust[txt(r[0])] = { customer: txt(r[1]), color: txt(r[2]) };
   const lines = {}; const dup = [];
   for (const r of t.rows) {
-    const ssn = ssnOf(r[c.ssn]);
-    if (!/^\d{6,}$/.test(ssn)) continue;
+    const ssn = t.keyOf(r);
+    if (!validSsn(ssn)) continue;
     if (lines[ssn]) { dup.push(ssn); continue; }
     const so = txt(r[c.so]) || ssn.slice(0, 10);
     const color = txt(r[c.color]) || cust[so]?.color || "";
@@ -107,8 +125,8 @@ export async function parsePacking(file, vessel) {
   const sap = {}; const newInSo = [];
   const sos = new Set(Object.values(mine).map(l => l.so));
   for (const r of t.rows) {
-    const ssn = ssnOf(r[c.ssn]);
-    if (!/^\d{6,}$/.test(ssn)) continue;
+    const ssn = t.keyOf(r);
+    if (!validSsn(ssn)) continue;
     if (!mine[ssn]) { if (sos.has(ssn.slice(0, 10))) newInSo.push(ssn); continue; }
     const g = (i, f = num) => (i >= 0 ? f(r[i]) : null);
     sap[ssn] = {
