@@ -312,6 +312,20 @@
     </div>
   </section>
 
+  <!-- Beams: sales order dashboard -->
+  <section class="section" id="sec-bmdash">
+    <div class="card statusbar" id="bdBar"></div>
+    <div class="card mt">
+      <div class="grid">
+        <div><label>Search</label><input id="bdSearch" placeholder="Sales order, customer, country, color..."></div>
+        <div><button class="btn light" id="bdColsBtn" type="button">Columns</button></div>
+      </div>
+      <div id="bdCols" class="mt" style="display:none"></div>
+      <div id="bdTable" class="mt"></div>
+      <div class="hint" id="bdHint"></div>
+    </div>
+  </section>
+
   <!-- Shipping + Admin: vessel -->
   <section class="section" id="sec-vessel">
     <div class="card">
@@ -506,7 +520,7 @@
   import { manualTrip, editTrip, STATUS, currentShift, operationalDay, cleanTruckNo, getTruck, truckIn, pgi, deleteTrip, editEmpty,
            checkOwnPassword, checkOtherUser, watchOpenTrips, watchVessel, setHold, discharge, loadingStopped, setTruckHolds, allowAnyHold, askOtherHold, holdsOf,
            previewBackfill, applyBackfill } from "./trips.js";
-  import { parseSequence, saveSequenceFile, parsePacking, savePacking, lineStatus, lineColor, setManualColor, clearColorChange } from "./beams.js";
+  import { parseSequence, saveSequenceFile, parsePacking, savePacking, lineStatus, lineColor, bundleCbm, setManualColor, setOrder, clearColorChange } from "./beams.js";
   import { EmailAuthProvider, reauthenticateWithCredential, updatePassword }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
@@ -525,6 +539,7 @@
   const tabs = [["home", "Home"]];
   if (isBeams) {
     if (me.role !== "visitor") tabs.push(["beams", "Control sheet"]);
+    tabs.push(["bmdash", "Dashboard"]);
     if (["admin", "shipping"].includes(me.role)) tabs.push(["rep", "Reports"], ["delay", "Delays"], ["vessel", "Vessel"]);
   } else {
     if (["admin", "weighbridge"].includes(me.role)) tabs.push(["weigh", "Weighbridge"]);
@@ -546,6 +561,7 @@
     if (k === "rep") openReports();
     if (k === "delay") renderDelays();
     if (k === "beams") renderBeams();
+    if (k === "bmdash") renderBmDash();
     const live = !isBeams && (k === "weigh" || k === "track" || k === "dis" || k === "seq" || k === "manual");
     $("lateBox").style.display = me.role === "admin" && (k === "weigh" || k === "dis") ? "" : "none";
     if (k === "seq") seqDraft = null;
@@ -758,38 +774,49 @@
     { k: "schMt", t: "Sch. MT", v: l => l.sap?.schKg != null ? (l.sap.schKg / 1000).toFixed(3) : "—" },
     { k: "schBP", t: "Sch. bndl / pcs", v: l => pair(l.sap?.schB, l.sap?.schP) },
     { k: "loc", t: "Location", v: l => esc(l.sap?.loc || "") },
-    { k: "status", t: "Status", fixed: true, v: l => statusCell(l) }
+    { k: "cbm", t: "CBM SO / loaded", v: l => { const c = bundleCbm(l); return c ? `${(c * (l.sap?.soB ?? l.soB)).toFixed(2)} / ${l.sap ? (c * (l.sap.dispB || 0)).toFixed(2) : "—"}` : "—"; } },
+    { k: "status", t: "Status", fixed: true, last: true, v: l => statusCell(l) }
   ];
   const BM_DEFAULT = ["admin", "shipping"].includes(me.role)
     ? ["desc", "color", "customer", "soBP", "dispBP", "stockBP", "schMt", "loc"]
     : ["desc", "len", "color", "customer", "remP"];
-  const colsKey = `bmCols:${me.role}`;
-  function bmShown() {
-    let saved = null;
-    try { saved = JSON.parse(localStorage.getItem(colsKey) || "null"); } catch { saved = null; }
-    const on = new Set(Array.isArray(saved) ? saved : BM_DEFAULT);
-    return BM_COLS.filter(c => c.fixed || on.has(c.k));
+  // Column chooser with order, saved on this device. Fixed columns keep their place (first ones, Status last).
+  function colTool(key, cols, defaults, boxId, btnId, redraw) {
+    const read = () => { try { const v = JSON.parse(localStorage.getItem(key) || "null"); return Array.isArray(v) ? v : null; } catch { return null; } };
+    const write = (v) => { try { v ? localStorage.setItem(key, JSON.stringify(v)) : localStorage.removeItem(key); } catch { } };
+    const order = () => (read() || defaults).filter(k => cols.some(c => c.k === k && !c.fixed));
+    const shown = () => {
+      const on = order(), head = cols.filter(c => c.fixed && !c.last), tail = cols.filter(c => c.fixed && c.last);
+      return [...head, ...on.map(k => cols.find(c => c.k === k)), ...tail];
+    };
+    function draw() {
+      const on = order();
+      const rest = cols.filter(c => !c.fixed && !on.includes(c.k));
+      $(boxId).innerHTML = `<table><tbody>${[...on.map(k => cols.find(c => c.k === k)), ...rest].map((c, i) => {
+        const vis = on.includes(c.k);
+        return `<tr><td><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-c="${c.k}" style="width:auto" ${vis ? "checked" : ""}> ${esc(c.t)}</label></td>
+          <td>${vis ? `<button class="btn small light" data-up="${c.k}" type="button" ${i === 0 ? "disabled" : ""}>↑</button>
+          <button class="btn small light" data-dn="${c.k}" type="button" ${i === on.length - 1 ? "disabled" : ""}>↓</button>` : ""}</td></tr>`; }).join("")}
+        </tbody></table><button class="btn small light mt" data-reset="1" type="button">Reset</button>`;
+      $(boxId).querySelectorAll("[data-c]").forEach(b => b.onchange = () => {
+        const cur = order();
+        write(b.checked ? [...cur, b.dataset.c] : cur.filter(k => k !== b.dataset.c));
+        draw(); redraw();
+      });
+      const move = (k, d) => { const cur = order(), i = cur.indexOf(k), j = i + d; if (j < 0 || j >= cur.length) return;
+        [cur[i], cur[j]] = [cur[j], cur[i]]; write(cur); draw(); redraw(); };
+      $(boxId).querySelectorAll("[data-up]").forEach(b => b.onclick = () => move(b.dataset.up, -1));
+      $(boxId).querySelectorAll("[data-dn]").forEach(b => b.onclick = () => move(b.dataset.dn, 1));
+      $(boxId).querySelector("[data-reset]").onclick = () => { write(null); draw(); redraw(); };
+    }
+    $(btnId).onclick = () => { const open = $(boxId).style.display === "none"; $(boxId).style.display = open ? "" : "none"; if (open) draw(); };
+    return shown;
   }
-  function drawColPicker() {
-    const on = new Set(bmShown().map(c => c.k));
-    $("bmCols").innerHTML = `<div class="actions">${BM_COLS.filter(c => !c.fixed).map(c =>
-      `<label style="display:flex;gap:6px;align-items:center;margin-right:12px"><input type="checkbox" data-col="${c.k}" style="width:auto" ${on.has(c.k) ? "checked" : ""}> ${esc(c.t)}</label>`).join("")}
-      <button class="btn small light" id="bmColsReset" type="button">Reset</button></div>`;
-    $("bmCols").querySelectorAll("[data-col]").forEach(b => b.onchange = () => {
-      const keys = [...$("bmCols").querySelectorAll("[data-col]:checked")].map(x => x.dataset.col);
-      try { localStorage.setItem(colsKey, JSON.stringify(keys)); } catch { /* storage off: keep for this view only */ }
-      drawBeams();
-    });
-    $("bmColsReset").onclick = () => { try { localStorage.removeItem(colsKey); } catch { } drawColPicker(); drawBeams(); };
-  }
-  $("bmColsBtn").onclick = () => {
-    const open = $("bmCols").style.display === "none";
-    $("bmCols").style.display = open ? "" : "none";
-    if (open) drawColPicker();
-  };
+  const bmShown = colTool(`bmCols:${me.role}`, BM_COLS, BM_DEFAULT, "bmCols", "bmColsBtn", () => drawBeams());
   function colorCell(l) {
-    const c = lineColor(l);
-    return `${colorChip(c)}${l.manualColor !== undefined ? ` <span title="Set by shipping">✎</span>` : ""}`
+    const c = lineColor(l, bmVessel?.bm?.orders);
+    const byOrder = l.manualColor === undefined && bmVessel?.bm?.orders?.[l.so]?.color !== undefined;
+    return `${colorChip(c)}${l.manualColor !== undefined ? ` <span title="Set by shipping for this line">✎</span>` : byOrder ? ` <span class="muted" title="Sales order color">SO</span>` : ""}`
       + (canEditBm() ? ` <button class="btn small light" data-bmcolor="${l.ssn}" type="button">Edit</button>` : "");
   }
   function statusCell(l) {
@@ -824,7 +851,7 @@
     const h = $("bmHold").value, q = $("bmSearch").value.trim().toLowerCase(), onlyAl = $("bmAlerts").checked;
     // Same order as the sequence file.
     const rows = lines.filter(l => (!h || l.hold === h) && (!onlyAl || l.st.alert || l.colorChanged)
-      && (!q || [l.ssn, l.so, l.desc, l.size, l.customer, l.sap?.customer, lineColor(l), l.sap?.loc].join(" ").toLowerCase().includes(q)))
+      && (!q || [l.ssn, l.so, l.desc, l.size, l.customer, l.sap?.customer, lineColor(l, bmVessel?.bm?.orders), l.sap?.loc].join(" ").toLowerCase().includes(q)))
       .sort((a, b) => (a.ord ?? 1e9) - (b.ord ?? 1e9) || a.ssn.localeCompare(b.ssn));
     const cols = bmShown();
     $("bmTable").innerHTML = `<div style="overflow-x:auto"><table><thead><tr>${cols.map(c => `<th>${esc(c.t)}</th>`).join("")}</tr></thead><tbody>
@@ -837,7 +864,7 @@
   }
   async function editBmColor(ssn) {
     const l = bmVessel.bm.lines[ssn];
-    const r = await ask("Line color", `${ssn}\nNow: ${lineColor(l) || "No color"}${l.manualColor !== undefined ? " (set by shipping)" : ""}\n`
+    const r = await ask("Line color", `${ssn}\nNow: ${lineColor(l, bmVessel?.bm?.orders) || "No color"}${l.manualColor !== undefined ? " (set by shipping)" : ""}\n`
       + `Type a color (BLUE) or two colors (BLACK+YELLOW). Type NONE for no color. Leave empty to go back to the SAP color.`,
       [{ id: "c", label: "Color", value: l.manualColor ?? "", required: false }]);
     if (!r) return;
@@ -878,6 +905,89 @@
   }
   $("bmSeqBtn").onclick = () => bmUpload("seq");
   $("bmSapBtn").onclick = () => bmUpload("sap");
+
+  // ---- Beams: sales order dashboard ----
+  const bdOrders = () => {
+    const ord = bmVessel?.bm?.orders || {}, out = {};
+    Object.entries(bmVessel?.bm?.lines || {}).forEach(([ssn, l]) => {
+      const o = out[l.so] ||= { so: l.so, lines: 0, soKg: 0, soB: 0, soP: 0, ldKg: 0, ldB: 0, ldP: 0, cbmSo: 0, cbmLd: 0, colors: new Set(), custFile: "", sap: true };
+      const s = l.sap, c = bundleCbm(l);
+      o.lines++;
+      o.soKg += s?.soKg ?? l.soKg; o.soB += s?.soB ?? l.soB; o.soP += s?.soP ?? l.soP;
+      // Loaded: from the weighbridge once it runs; until then the SAP report.
+      o.ldKg += s?.dispKg || 0; o.ldB += s?.dispB || 0; o.ldP += s?.dispP || 0;
+      o.cbmSo += c * (s?.soB ?? l.soB); o.cbmLd += c * (s?.dispB || 0);
+      o.colors.add(lineColor({ ...l, ssn }, ord));
+      o.custFile ||= s?.customer || l.customer || "";
+    });
+    return Object.values(out).map(o => {
+      const m = ord[o.so] || {};
+      return { ...o, customer: m.customer ?? o.custFile, custManual: m.customer !== undefined, country: m.country || "",
+               color: m.color ?? (o.colors.size === 1 ? [...o.colors][0] : null), colorMixed: m.color === undefined && o.colors.size > 1, colorManual: m.color !== undefined };
+    });
+  };
+  const bdMt = (kg) => (kg / 1000).toFixed(3);
+  const bal = (a, b) => { const d = a - b; return `<span style="color:${d < 0 ? "var(--bad)" : ""}">${Number.isInteger(d) ? d : d.toFixed(3)}</span>`; };
+  const BD_COLS = [
+    { k: "so", t: "Sales order", fixed: true, v: o => esc(o.so) },
+    { k: "soQty", t: "SO qty (MT)", v: o => bdMt(o.soKg) },
+    { k: "ldQty", t: "Loaded qty (MT)", v: o => bdMt(o.ldKg) },
+    { k: "balQty", t: "Balance qty (MT)", v: o => bal(o.soKg / 1000, o.ldKg / 1000) },
+    { k: "soB", t: "Bundles", v: o => o.soB },
+    { k: "ldB", t: "Loaded bundles", v: o => o.ldB },
+    { k: "balB", t: "Balance bundles", v: o => bal(o.soB, o.ldB) },
+    { k: "soP", t: "Pcs", v: o => o.soP },
+    { k: "ldP", t: "Loaded pcs", v: o => o.ldP },
+    { k: "balP", t: "Balance pcs", v: o => bal(o.soP, o.ldP) },
+    { k: "color", t: "Color", v: o => (o.colorMixed ? `<span class="tag">Mixed</span>` : colorChip(o.color)) + (o.colorManual ? " ✎" : "") },
+    { k: "customer", t: "Customer", v: o => esc(o.customer) + (o.custManual ? " ✎" : "") },
+    { k: "country", t: "Ship to country", v: o => esc(o.country) },
+    { k: "cbmSo", t: "CBM", v: o => o.cbmSo.toFixed(2) },
+    { k: "cbmLd", t: "Loaded CBM", v: o => o.cbmLd.toFixed(2) },
+    { k: "cbmBal", t: "Balance CBM", v: o => (o.cbmSo - o.cbmLd).toFixed(2) },
+    { k: "lines", t: "Lines", v: o => o.lines },
+    { k: "edit", t: "", fixed: true, last: true, v: o => canEditBm() ? `<button class="btn small light" data-bdedit="${esc(o.so)}" type="button">Edit</button>` : "" }
+  ];
+  const bdShown = colTool(`bdCols:${me.role}`, BD_COLS,
+    ["soQty", "ldQty", "balQty", "soB", "ldB", "balB", "soP", "ldP", "balP", "color", "customer", "country", "cbmLd"], "bdCols", "bdColsBtn", () => drawBmDash());
+  async function renderBmDash() {
+    bmVessel = await getCurrentVessel();
+    if (!bmVessel || bmVessel.cargoType !== "beams") { $("bdTable").innerHTML = `<p class="muted">No active Beams vessel.</p>`; return; }
+    drawBmDash();
+  }
+  function drawBmDash() {
+    const all = bdOrders(), q = $("bdSearch").value.trim().toLowerCase();
+    const t = all.reduce((a, o) => { ["soKg", "ldKg", "soB", "ldB", "soP", "ldP", "cbmSo", "cbmLd"].forEach(k => a[k] = (a[k] || 0) + o[k]); return a; }, {});
+    $("bdBar").innerHTML = `<div>Vessel<b>${esc(bmVessel.name)}</b></div><div>Sales orders<b>${all.length}</b></div>
+      <div>MT loaded<b>${bdMt(t.ldKg || 0)} / ${bdMt(t.soKg || 0)}</b></div><div>Bundles<b>${t.ldB || 0} / ${t.soB || 0}</b></div>
+      <div>Pcs<b>${t.ldP || 0} / ${t.soP || 0}</b></div><div>CBM loaded<b>${(t.cbmLd || 0).toFixed(2)}</b></div><div>Last SAP update<b>${fmtT(bmVessel.bm?.sapAt)}</b></div>`;
+    if (!all.length) { $("bdTable").innerHTML = `<p class="muted">Upload the loading sequence in Control sheet first.</p>`; $("bdHint").textContent = ""; return; }
+    const rows = all.filter(o => !q || [o.so, o.customer, o.country, o.color].join(" ").toLowerCase().includes(q))
+      .sort((a, b) => a.so.localeCompare(b.so));
+    const cols = bdShown();
+    $("bdTable").innerHTML = `<div style="overflow-x:auto"><table><thead><tr>${cols.map(c => `<th>${esc(c.t)}</th>`).join("")}</tr></thead><tbody>
+      ${rows.map(o => `<tr>${cols.map(c => `<td>${c.v(o)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+    $("bdHint").textContent = `Loaded figures are from SAP (last customer report) until the weighbridge screen is in use. ✎ = set by shipping.`;
+    $("bdTable").querySelectorAll("[data-bdedit]").forEach(b => b.onclick = () => editOrder(b.dataset.bdedit));
+  }
+  $("bdSearch").oninput = drawBmDash;
+  async function editOrder(so) {
+    const o = bdOrders().find(x => x.so === so), m = bmVessel.bm?.orders?.[so] || {};
+    const r = await ask(`Sales order ${so}`,
+      `Color applies to every line of this order (a line's own color still wins). One color (BLUE), two colors (BLACK+YELLOW), or NONE. Leave a field empty to go back to the files.`,
+      [{ id: "color", label: "Color", value: m.color ?? "", required: false },
+       { id: "customer", label: `Customer (file: ${o.custFile || "—"})`, value: m.customer ?? "", required: false },
+       { id: "country", label: "Ship to country", value: m.country ?? "", required: false }]);
+    if (!r) return;
+    try {
+      await setOrder(bmVessel, so, {
+        color: r.color === "" ? null : /^none$/i.test(r.color) ? "" : r.color,
+        customer: r.customer === "" ? null : r.customer,
+        country: r.country === "" ? null : r.country
+      });
+      await renderBmDash();
+    } catch (ex) { alert(ex.message); }
+  }
 
   // ---- Settings (admin) ----
   let settings = null;
